@@ -60,14 +60,124 @@ export function categorizeResource(url, mimeType = '') {
   return null;
 }
 
-export function extractFilenameFromUrl(rawUrl) {
+const OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OPAQUE_HEX_RE = /^[0-9a-f]{24,}$/i;
+
+function sanitizeHintBasename(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let val = raw.trim();
+  if (!val) return '';
+  const base = val.split(/[\\/]/).pop()?.trim() || '';
+  return base.replace(/^["']|["']$/g, '').trim();
+}
+
+export function isOpaqueSegment(name) {
+  const s = (name || '').trim();
+  if (!s || s === 'download') return true;
+  if (!s.includes('.') && (OPAQUE_UUID_RE.test(s) || OPAQUE_HEX_RE.test(s))) return true;
+  return false;
+}
+
+export function parseContentDispositionFilename(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  // RFC 5987 filename*=UTF-8''...
+  const extMatch = raw.match(/filename\*\s*=\s*(?:"([^"]+)"|([^;\r\n]+))/i);
+  if (extMatch) {
+    const token = (extMatch[1] || extMatch[2] || '').trim();
+    const parts = token.split("'");
+    if (parts.length >= 3) {
+      const encoded = parts.slice(2).join("'").trim();
+      try {
+        const decoded = decodeURIComponent(encoded);
+        const clean = sanitizeHintBasename(decoded);
+        if (clean) return clean;
+      } catch {
+        // ignore malformed percent encoding
+      }
+    }
+  }
+  // Standard filename="..." or filename=...
+  const stdMatch = raw.match(/(?:^|[;\s])filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\r\n]+))/i);
+  if (stdMatch) {
+    let val = (stdMatch[1] || stdMatch[2] || '').trim();
+    if (stdMatch[1]) {
+      val = val.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+    try {
+      val = decodeURIComponent(val);
+    } catch {
+      // keep raw if not valid percent encoding
+    }
+    const clean = sanitizeHintBasename(val);
+    if (clean) return clean;
+  }
+  return '';
+}
+
+export function extractFilenameFromQuery(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const params = new URL(rawUrl).searchParams;
+    for (const key of ['rscd', 'response-content-disposition']) {
+      for (const [k, v] of params.entries()) {
+        if (k.toLowerCase() === key && v) {
+          const parsed = parseContentDispositionFilename(v);
+          if (parsed && !isOpaqueSegment(parsed)) return parsed;
+        }
+      }
+    }
+    for (const key of ['attname', 'filename', 'file', 'name']) {
+      for (const [k, v] of params.entries()) {
+        if (k.toLowerCase() === key && v) {
+          const clean = sanitizeHintBasename(v);
+          if (clean && !isOpaqueSegment(clean)) return clean;
+        }
+      }
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return '';
+}
+
+function extractPathBasename(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
   try {
     const pathname = new URL(rawUrl).pathname;
     const seg = pathname.split('/').filter(Boolean).pop();
-    return seg ? decodeURIComponent(seg) : 'download';
+    if (!seg) return '';
+    try {
+      return sanitizeHintBasename(decodeURIComponent(seg));
+    } catch {
+      return sanitizeHintBasename(seg);
+    }
   } catch {
-    return 'download';
+    return '';
   }
+}
+
+export function extractFilenameFromUrl(rawUrl) {
+  const fromQuery = extractFilenameFromQuery(rawUrl);
+  if (fromQuery) return fromQuery;
+  const fromPath = extractPathBasename(rawUrl);
+  return fromPath || 'download';
+}
+
+export function resolveDownloadFilenameHint(item) {
+  if (!item) return null;
+  if (item.filename) {
+    const base = sanitizeHintBasename(item.filename);
+    if (base && !isOpaqueSegment(base)) return base;
+  }
+  const fromFinalQuery = extractFilenameFromQuery(item.finalUrl);
+  if (fromFinalQuery) return fromFinalQuery;
+  const fromUrlQuery = extractFilenameFromQuery(item.url);
+  if (fromUrlQuery) return fromUrlQuery;
+  const fromUrlPath = extractPathBasename(item.url);
+  if (fromUrlPath && !isOpaqueSegment(fromUrlPath)) return fromUrlPath;
+  const fromFinalPath = extractPathBasename(item.finalUrl);
+  if (fromFinalPath && !isOpaqueSegment(fromFinalPath)) return fromFinalPath;
+  return null;
 }
 
 export function formatBytes(bytes) {

@@ -4,14 +4,14 @@
 
 ## 一、安装包产物
 
-运行 `powershell -ExecutionPolicy Bypass -File scripts/package-extensions.ps1 -Version 0.9.0` 生成：
+运行 `powershell -ExecutionPolicy Bypass -File scripts/package-extensions.ps1 -Version 0.9.1` 生成：
 
-- **Microsoft Edge Add-ons**：`dist-release/store-packages/veloce-connect-edge-v0.9.0.zip`（Manifest V3，`service_worker`）
-- **Firefox Add-ons (AMO)**：`dist-release/store-packages/veloce-connect-firefox-v0.9.0.zip`（Manifest V3，`background.scripts` + `browser_specific_settings.gecko`）
+- **Microsoft Edge Add-ons**：`dist-release/store-packages/veloce-connect-edge-v0.9.1.zip`（Manifest V3，`service_worker`）
+- **Firefox Add-ons (AMO)**：`dist-release/store-packages/veloce-connect-firefox-v0.9.1.zip`（Manifest V3，`background.scripts` + `browser_specific_settings.gecko`）
 - **商店徽标（300×300 PNG）**：`docs/store-submission/store-logo-300x300.png`
 - **扩展内图标**：`16×16`、`32×32`、`48×48`、`128×128`（位于 `extensions/browser/icons/`）
 
-> 💡 上述压缩包也已随 **Veloce v0.9.0** 一并上传至 GitHub Releases：`https://github.com/Utmotc/Veloce/releases/tag/v0.9.0`。
+> 💡 上述压缩包也已随 **Veloce v0.9.1** 一并上传至 GitHub Releases：`https://github.com/Utmotc/Veloce/releases/tag/v0.9.1`。
 
 ---
 
@@ -20,7 +20,7 @@
 | 字段 | 中文 | English |
 | :--- | :--- | :--- |
 | **扩展名称 / Name** | Veloce Connect | Veloce Connect |
-| **版本号 / Version** | `0.9.0` | `0.9.0` |
+| **版本号 / Version** | `0.9.1` | `0.9.1` |
 | **分类 / Category** | 效率工具 / 下载管理 | Productivity / Download Tools |
 | **主页 / Homepage** | `https://github.com/Utmotc/Veloce` | `https://github.com/Utmotc/Veloce` |
 | **支持地址 / Support URL** | `https://github.com/Utmotc/Veloce/issues` | `https://github.com/Utmotc/Veloce/issues` |
@@ -86,13 +86,13 @@ Features:
 
 ### Microsoft Edge Add-ons（免费）
 1. 登录 [Microsoft Partner Center](https://partner.microsoft.com/dashboard/microsoftedge/overview)。
-2. 点击 **Create new extension**，上传 `dist-release/store-packages/veloce-connect-edge-v0.9.0.zip`。
+2. 点击 **Create new extension**，上传 `dist-release/store-packages/veloce-connect-edge-v0.9.1.zip`。
 3. 在 **Store listings** 中上传 `docs/store-submission/store-logo-300x300.png`、从 `docs/screenshots/` 选取截图，并粘贴上述介绍与隐私政策链接（可指向仓库内本文件 raw URL 或 GitHub 页面）。
 4. 在 **Notes for certification** 粘贴上述权限说明，提交审核。
 
 ### Firefox Add-ons / AMO（免费）
 1. 登录 [Mozilla Add-on Developer Hub](https://addons.mozilla.org/developers/)。
-2. 点击 **Submit a New Add-on** → **On this site**，上传 `dist-release/store-packages/veloce-connect-firefox-v0.9.0.zip`。
+2. 点击 **Submit a New Add-on** → **On this site**，上传 `dist-release/store-packages/veloce-connect-firefox-v0.9.1.zip`。
 3. 填写名称、介绍、分类、隐私声明及权限说明，上传图标与截图后提交审核。
 
 ### 审核通过后启用软件内安装按钮

@@ -47,7 +47,7 @@ export function createDefaultPreferences(): Preferences {
     verifyChunkSha256: true,
     theme: 'light',
     accentColor: 'zinc',
-    userAgent: 'Veloce/0.9.0',
+    userAgent: 'Veloce/0.9.1',
     closeBehavior: 'ask',
     lightweightMode: true,
     showTraySpeed: true,
@@ -127,7 +127,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        version: '0.9.0',
+        version: '0.9.1',
         portableMode: true,
         dataDir: './data',
         dbPath: './data/veloce.db',

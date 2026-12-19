@@ -7,9 +7,18 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
-    version: '0.9.0',
+    version: '0.9.1',
     date: '2026-12-19',
     tag: '当前版本',
+    highlights: [
+      '修复点击 GitHub Releases 下载链接时无法识别真实文件名的问题（自动解析 rscd / response-content-disposition 参数及重定向前原始路径，告别 UUID 文件名）',
+      '修复 NSIS 安装程序图标仍显示默认图标的问题，重制标准多尺寸 DIB+PNG icon.ico 并配置 installerIcon',
+    ],
+  },
+  {
+    version: '0.9.0',
+    date: '2026-12-19',
+    tag: '历史版本',
     highlights: [
       '扩展工具页优化：缓存 FFmpeg 检测状态告别进页闪烁，新增托管版 FFmpeg 一键卸载功能',
       '新增「开机自动启动并静默到托盘」开关（Windows HKCU Run + --silent），开机后台驻留不弹窗',

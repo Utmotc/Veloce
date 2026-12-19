@@ -220,18 +220,61 @@ fn decode_bytes_with_charset(bytes: &[u8], charset: &str) -> Option<String> {
     Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// Extract a best-effort filename from a URL path (decoded exactly once).
+/// Extract a best-effort filename from a URL query string (`rscd` / `response-content-disposition`
+/// / `attname` / `filename` / `file`) or fall back to the decoded last path segment.
 pub fn filename_from_url(raw_url: &str) -> Option<String> {
     let parsed = Url::parse(raw_url).ok()?;
+    let mut fallback_param: Option<String> = None;
+    for (k, v) in parsed.query_pairs() {
+        let key = k.to_ascii_lowercase();
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        if key == "rscd" || key == "response-content-disposition" {
+            if let Some(name) = parse_content_disposition(val) {
+                if !is_opaque_filename(&name) {
+                    return Some(name);
+                }
+            }
+        } else if fallback_param.is_none()
+            && matches!(key.as_str(), "attname" | "filename" | "file")
+        {
+            if let Some(name) = sanitize_filename(val) {
+                if !is_opaque_filename(&name) {
+                    fallback_param = Some(name);
+                }
+            }
+        }
+    }
+    if fallback_param.is_some() {
+        return fallback_param;
+    }
+
     let segment = parsed.path_segments()?.rfind(|s| !s.is_empty())?;
     let raw_bytes: Vec<u8> = percent_decode_str(segment).collect();
     let decoded = String::from_utf8(raw_bytes.clone())
-        .or_else(|_| {
-            decode_bytes_with_charset(&raw_bytes, "gbk")
-                .ok_or(())
-        })
+        .or_else(|_| decode_bytes_with_charset(&raw_bytes, "gbk").ok_or(()))
         .unwrap_or_else(|_| segment.to_string());
     sanitize_filename(&decoded)
+}
+
+/// Detect empty, placeholder `"download"`, or bare UUID/long-hex names without an extension.
+pub fn is_opaque_filename(name: &str) -> bool {
+    let s = name.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("download") {
+        return true;
+    }
+    if s.contains('.') {
+        return false;
+    }
+    let is_uuid = s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    let is_long_hex = s.len() >= 24 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    is_uuid || is_long_hex
 }
 
 /// Five-level safe filename resolution chain:

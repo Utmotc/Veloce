@@ -1565,6 +1565,27 @@ mod tests {
         assert!(!bin_dir.exists(), "empty bin dir should be cleaned up");
     }
 
+    #[test]
+    fn test_filename_from_url_parses_github_rscd_and_s3_disposition() {
+        use crate::naming::{filename_from_url, is_opaque_filename};
+
+        let gh_url = "https://release-assets.githubusercontent.com/github-production-release-asset/123456/9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d?sp=r&sv=2018-11-09&rscd=attachment%3B+filename%3DVeloce_0.9.0_x64-setup.exe&rsct=application%2Foctet-stream";
+        assert_eq!(
+            filename_from_url(gh_url).as_deref(),
+            Some("Veloce_0.9.0_x64-setup.exe")
+        );
+
+        let s3_url = "https://example.s3.amazonaws.com/abcdef0123456789abcdef0123456789?response-content-disposition=attachment%3B%20filename%2A%3DUTF-8%27%27%E6%B5%8B%E8%AF%95%E8%BD%AF%E4%BB%B6.exe";
+        assert_eq!(
+            filename_from_url(s3_url).as_deref(),
+            Some("测试软件.exe")
+        );
+
+        assert!(is_opaque_filename("9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"));
+        assert!(is_opaque_filename("download"));
+        assert!(!is_opaque_filename("Veloce_0.9.0_x64-setup.exe"));
+    }
+
     #[tokio::test]
     async fn test_updater_github_releases_and_sha256sums() {
         use crate::updater::{check_for_updates, parse_sha256sums_for};

@@ -1,4 +1,10 @@
-import { categorizeResource, extractFilenameFromUrl, extractRootDomain, matchGlob } from './utils.js';
+import {
+  categorizeResource,
+  extractFilenameFromUrl,
+  extractRootDomain,
+  matchGlob,
+  resolveDownloadFilenameHint,
+} from './utils.js';
 
 const DEFAULT_CONFIG = {
   enabled: true,
@@ -300,15 +306,13 @@ chrome.downloads.onCreated.addListener(async (item) => {
     // Download may have already finished
   }
 
-  const filenameHint = item.filename
-    ? item.filename.split(/[\\/]/).pop()
-    : extractFilenameFromUrl(targetUrl);
+  const filenameHint = resolveDownloadFilenameHint(item);
   const cookie = cfg.forwardCookies ? await collectCookiesHeader(targetUrl) : '';
 
   try {
     const result = await sendHandoffToVeloce(port, cfg, {
       url: targetUrl,
-      filenameHint,
+      filenameHint: filenameHint || null,
       referer: item.referrer || null,
       cookie: cookie || null,
       userAgent: navigator.userAgent,

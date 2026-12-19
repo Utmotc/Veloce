@@ -2,7 +2,7 @@ use crate::config::normalize_display_path;
 use crate::engine::scheduler::VeloceEngine;
 use crate::error::{VeloceError, VeloceResult};
 use crate::mcp::handle_mcp_request;
-use crate::naming::classify_directory;
+use crate::naming::{classify_directory, filename_from_url, is_opaque_filename};
 use crate::types::{
     BatchCreateRequest, CreateTaskRequest, ExtensionHandoffRequest, ExtensionHandoffResponse,
     HandoffResolution, HashAlgorithm, PendingHandoffPayload, TaskStatus,
@@ -635,11 +635,19 @@ async fn extension_handoff_handler(
         headers.insert("User-Agent".to_string(), ua.to_string());
     }
 
+    let normalized_hint = req
+        .filename_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !is_opaque_filename(s))
+        .map(ToString::to_string)
+        .or_else(|| filename_from_url(&req.url).filter(|s| !is_opaque_filename(s)));
+
     if !need_confirm {
         let create_req = CreateTaskRequest {
             url: req.url,
             filename: None,
-            browser_filename_hint: req.filename_hint,
+            browser_filename_hint: normalized_hint,
             save_dir: None,
             max_connections: None,
             speed_limit_bps: None,
@@ -666,7 +674,7 @@ async fn extension_handoff_handler(
     }
 
     let rules = state.engine.list_category_rules().unwrap_or_default();
-    let name_for_cat = req.filename_hint.as_deref().unwrap_or("download");
+    let name_for_cat = normalized_hint.as_deref().unwrap_or("download");
     let suggested_dir = if prefs.auto_categorize {
         let (path, _) =
             classify_directory(name_for_cat, Path::new(&prefs.default_download_dir), &rules);
@@ -679,7 +687,7 @@ async fn extension_handoff_handler(
     let payload = PendingHandoffPayload {
         handoff_id: handoff_id.clone(),
         url: req.url.clone(),
-        filename_hint: req.filename_hint.clone(),
+        filename_hint: normalized_hint.clone(),
         referer: req.referer.clone(),
         page_url: req.page_url.clone(),
         file_size: req.file_size,
@@ -689,7 +697,7 @@ async fn extension_handoff_handler(
     };
 
     let handoff_url = req.url.clone();
-    let handoff_hint = req.filename_hint.clone();
+    let handoff_hint = normalized_hint;
     let handoff_referer = req.referer.clone();
 
     let (tx, rx) = oneshot::channel::<HandoffResolution>();

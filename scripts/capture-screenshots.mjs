@@ -25,7 +25,7 @@ try {
   };
 
   await page.goto(server.resolvedUrls.local[0]);
-  await page.getByText('v 0.9.0', { exact: true }).waitFor();
+  await page.getByText('v 0.9.1', { exact: true }).waitFor();
 
   // 1. Light mode main window
   await shot('main-light');
