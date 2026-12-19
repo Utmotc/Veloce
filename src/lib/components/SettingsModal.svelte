@@ -123,7 +123,7 @@
   let updateProgress = $state<UpdateProgressEvent | null>(null);
   let applyingUpdate = $state(false);
   let showAdvancedUpdate = $state(false);
-  let expandedChangelogVersion = $state<string>(CHANGELOG_ENTRIES[0]?.version ?? '0.9.2');
+  let expandedChangelogVersion = $state<string>(CHANGELOG_ENTRIES[0]?.version ?? '0.9.3');
 
   // Set store URLs once approved on Edge Add-ons / Firefox AMO to enable one-click install buttons.
   const EDGE_STORE_URL = '';
@@ -970,7 +970,7 @@
       {/if}
     </nav>
     <div class="pt-3 px-3 text-[11px] text-[var(--text-secondary)]" title={appInfo?.dataDir}>
-      Veloce v {appInfo?.version ?? '0.9.2'} · {appInfo?.portableMode ? '便携版' : '安装版'}
+      Veloce v {appInfo?.version ?? '0.9.3'} · {appInfo?.portableMode ? '便携版' : '安装版'}
     </div>
   </aside>
   <div class="flex-1 flex flex-col min-w-0 h-full">
@@ -1741,7 +1741,7 @@
           <div class="flex items-start justify-between gap-4">
             <div class="space-y-1">
               <div class="flex items-center gap-2">
-                <span class="text-[16px] font-bold text-[var(--text-primary)]">Veloce v {appInfo?.version ?? '0.9.2'}</span>
+                <span class="text-[16px] font-bold text-[var(--text-primary)]">Veloce v {appInfo?.version ?? '0.9.3'}</span>
                 <Badge variant="secondary" size="xs">{draft.updater.channel === 'beta' ? '测试版通道' : '稳定版通道'}</Badge>
               </div>
               <div class="text-[12px] text-[var(--text-muted)]">
@@ -1749,7 +1749,7 @@
                   {#if updateResult.hasUpdate}
                     发现新版本 v {updateResult.latestVersion}
                   {:else}
-                    当前已是最新版本（已检查 {updateResult.latestVersion || appInfo?.version || '0.9.2'}）
+                    当前已是最新版本（已检查 {updateResult.latestVersion || appInfo?.version || '0.9.3'}）
                   {/if}
                 {:else}
                   通过 GitHub Releases（Utmotc/Veloce）检查更新，校验 SHA-256 后一键静默升级并重启，无需手动安装
@@ -1887,7 +1887,7 @@
                 >
                   <div class="flex items-center gap-2.5">
                     <span class="text-[13.5px] font-bold text-[var(--text-primary)]">v {entry.version}</span>
-                    <Badge variant={entry.version === (appInfo?.version ?? '0.9.2') ? 'soft' : 'secondary'} size="xs">
+                    <Badge variant={entry.version === (appInfo?.version ?? '0.9.3') ? 'soft' : 'secondary'} size="xs">
                       {entry.tag}
                     </Badge>
                     <span class="text-[11.5px] text-[var(--text-muted)] tabular-nums">{entry.date}</span>
@@ -1935,7 +1935,7 @@
             <div class="min-w-0 space-y-1">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-[18px] font-bold text-[var(--text-primary)]">Veloce</span>
-                <Badge variant="soft" size="xs">v {appInfo?.version ?? '0.9.2'}</Badge>
+                <Badge variant="soft" size="xs">v {appInfo?.version ?? '0.9.3'}</Badge>
                 <Badge variant="success" size="xs">MIT 开源</Badge>
               </div>
               <div class="text-[12.5px] text-[var(--text-secondary)]">

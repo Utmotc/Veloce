@@ -28,7 +28,7 @@ try {
 
   const root = page.locator('html');
   assert.equal(await root.getAttribute('data-surface'), 'glass');
-  await page.getByText('v 0.9.2', { exact: true }).waitFor();
+  await page.getByText('v 0.9.3', { exact: true }).waitFor();
   assert.equal(await button('视频媒体').count(), 0, 'Categories should default to collapsed');
   await shot('default-896x676');
 

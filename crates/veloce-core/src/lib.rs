@@ -887,6 +887,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_handoff_client_disconnect_cleans_up_pending_entry() {
+        use crate::server::{start_local_server, HandoffNotifier};
+        use serde_json::json;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let paths = AppPaths::from_data_dir(tmp.path().join("data"), true).expect("paths");
+        let engine = VeloceEngine::start(paths).expect("engine");
+        let mut prefs = engine.preferences();
+        prefs.api.port = 0;
+        prefs.api.token = "test-disconnect-token-1234567890".to_string();
+        engine.update_preferences(prefs.clone()).expect("prefs");
+
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<String>();
+        let seen_slot = Arc::new(std::sync::Mutex::new(Some(seen_tx)));
+        let notifier: HandoffNotifier = Arc::new(move |payload: PendingHandoffPayload| {
+            if let Ok(mut g) = seen_slot.lock() {
+                if let Some(tx) = g.take() {
+                    let _ = tx.send(payload.handoff_id);
+                }
+            }
+        });
+
+        let server = start_local_server(Arc::clone(&engine), Some(notifier))
+            .await
+            .expect("start server");
+        let base = format!("http://127.0.0.1:{}", server.bound_port());
+        let http = reqwest::Client::builder().no_proxy().build().expect("client");
+        let body = serde_json::to_vec(&json!({
+            "url": "https://example.com/slow.iso",
+            "filenameHint": "slow.iso"
+        }))
+        .expect("ser");
+
+        // Abort the client HTTP request shortly after server receives it
+        let token = prefs.api.token.clone();
+        let req_task = tokio::spawn(async move {
+            let _ = http
+                .post(format!("{base}/api/v1/extension/handoff"))
+                .header("X-Veloce-Token", &token)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .send()
+                .await;
+        });
+
+        let hid = tokio::time::timeout(Duration::from_secs(3), seen_rx)
+            .await
+            .expect("handoff notified")
+            .expect("hid");
+        req_task.abort();
+        let _ = req_task.await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let res = server.resolve_handoff(HandoffResolution {
+            handoff_id: hid,
+            action: "cancel".to_string(),
+            filename: None,
+            save_dir: None,
+            max_connections: None,
+        });
+        assert!(matches!(res, Err(VeloceError::TaskNotFound(_))));
+
+        server.shutdown();
+        engine.shutdown();
+    }
+
+    #[tokio::test]
     async fn test_mcp_jsonrpc_tools_lifecycle() {
         use crate::mcp::handle_mcp_request;
         use serde_json::{json, Value};

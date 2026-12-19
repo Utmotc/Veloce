@@ -68,14 +68,14 @@
 
 前往 [GitHub Releases](https://github.com/Utmotc/Veloce/releases/latest) 获取最新 Windows x64 构建：
 
-- **安装版（推荐）**：`Veloce_0.9.2_x64-setup.exe`
-- **便携版**：`Veloce-0.9.2-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
+- **安装版（推荐）**：`Veloce_0.9.3_x64-setup.exe`
+- **便携版**：`Veloce-0.9.3-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
 - **浏览器扩展商店包**：`veloce-connect-edge-v0.9.1.zip`（Edge Add-ons） / `veloce-connect-firefox-v0.9.1.zip`（Firefox AMO，位于 [v0.9.1 Release](https://github.com/Utmotc/Veloce/releases/tag/v0.9.1)，扩展无改动时不重复打包）
 - **校验文件**：`SHA256SUMS.txt`
 
 > 💡 **校验文件完整性（PowerShell）**：
 > ```powershell
-> Get-FileHash .\Veloce_0.9.2_x64-setup.exe -Algorithm SHA256
+> Get-FileHash .\Veloce_0.9.3_x64-setup.exe -Algorithm SHA256
 > ```
 
 ---
@@ -125,7 +125,7 @@ cargo clippy --workspace --all-targets
 # 5. 构建 Release CLI、NSIS 安装包与便携版（仅在扩展有改动时执行 package-extensions.ps1）
 cargo build --release --bin veloce-cli
 npm run tauri:build
-powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.9.2
+powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.9.3
 python scripts/verify-release.py
 ```
 

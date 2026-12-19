@@ -7,9 +7,19 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
-    version: '0.9.2',
+    version: '0.9.3',
     date: '2026-12-19',
     tag: '当前版本',
+    highlights: [
+      '修复浏览器接管下载面板在请求超时或连接断开后报错 `Pending handoff not found or expired` 且无法关闭的严重 Bug',
+      '关闭下载面板 / 按 `Esc` / `Alt+F4` 现已无条件关闭窗口，即使请求已过期也不会再卡死',
+      '若请求超时后用户仍点击「高速下载」，自动回退为直接创建下载任务；后端补充 RAII 清理守卫并校验 channel 发送状态',
+    ],
+  },
+  {
+    version: '0.9.2',
+    date: '2026-12-19',
+    tag: '历史版本',
     highlights: [
       '升级在线更新为「一键下载校验并静默覆盖重启」：安装版通过 NSIS `/S /UPDATE /R /D=` 原地无感升级，便携版自动解压覆盖程序文件并保留 `data/` 与 `portable.flag`',
       '更新过程内置实时下载进度条、SHA-256 校验与自动重启状态提示，无需手动点击安装向导',

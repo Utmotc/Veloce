@@ -70,7 +70,9 @@ impl LocalApiServer {
             )));
         };
 
-        let _ = entry.tx.send(resolution);
+        entry.tx.send(resolution).map_err(|_| {
+            VeloceError::TaskNotFound("Pending handoff expired or disconnected".into())
+        })?;
         Ok(())
     }
 }
@@ -700,21 +702,34 @@ async fn extension_handoff_handler(
     let handoff_hint = normalized_hint;
     let handoff_referer = req.referer.clone();
 
+    struct PendingHandoffGuard {
+        map: Arc<Mutex<HashMap<String, PendingHandoffEntry>>>,
+        id: String,
+    }
+    impl Drop for PendingHandoffGuard {
+        fn drop(&mut self) {
+            if let Ok(mut g) = self.map.lock() {
+                g.remove(&self.id);
+            }
+        }
+    }
+
     let (tx, rx) = oneshot::channel::<HandoffResolution>();
     let entry = PendingHandoffEntry { tx };
     if let Ok(mut g) = state.pending_handoffs.lock() {
         g.insert(handoff_id.clone(), entry);
     }
+    let guard = PendingHandoffGuard {
+        map: Arc::clone(&state.pending_handoffs),
+        id: handoff_id.clone(),
+    };
 
     if let Some(ref notifier) = state.handoff_notifier {
         notifier(payload);
     }
 
     let decision = tokio::time::timeout(HANDOFF_CONFIRM_TIMEOUT, rx).await;
-    // Remove entry if timed out
-    if let Ok(mut g) = state.pending_handoffs.lock() {
-        g.remove(&handoff_id);
-    }
+    drop(guard);
 
     let cooldown_secs = if prefs.api.extension_cancel_cooldown {
         DEFAULT_COOLDOWN_SECONDS

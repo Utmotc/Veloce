@@ -1085,18 +1085,56 @@ fn resolve_extension_handoff(
     resolution: HandoffResolution,
 ) -> Result<(), String> {
     let hid = resolution.handoff_id.clone();
-    if let Ok(mut pending) = state.pending_handoffs.lock() {
-        pending.retain(|p| p.handoff_id != hid);
-    }
+    let saved_payload = state.pending_handoffs.lock().ok().and_then(|mut pending| {
+        let idx = pending.iter().position(|p| p.handoff_id == hid);
+        idx.map(|i| pending.remove(i))
+    });
     let server_opt = state
         .api_server
         .lock()
         .ok()
         .and_then(|g| g.clone());
-    if let Some(server) = server_opt {
-        server.resolve_handoff(resolution).map_err(|e| e.to_string())
-    } else {
-        Err("Local API server is not running".to_string())
+    let Some(server) = server_opt else {
+        if resolution.action == "cancel" {
+            return Ok(());
+        }
+        return Err("Local API server is not running".to_string());
+    };
+
+    match server.resolve_handoff(resolution.clone()) {
+        Ok(()) => Ok(()),
+        Err(veloce_core::VeloceError::TaskNotFound(_)) => {
+            if resolution.action == "accept" {
+                let Some(payload) = saved_payload else {
+                    return Err("该下载请求已过期且缺少原始链接信息，请重新触发下载".to_string());
+                };
+                state
+                    .engine
+                    .create_task(CreateTaskRequest {
+                        url: payload.url,
+                        filename: resolution.filename,
+                        browser_filename_hint: payload.filename_hint,
+                        save_dir: resolution.save_dir.or(Some(payload.suggested_dir)),
+                        max_connections: resolution
+                            .max_connections
+                            .or(Some(payload.default_connections)),
+                        speed_limit_bps: None,
+                        headers: None,
+                        referer: payload.referer,
+                        auto_categorize: Some(false),
+                        start_immediately: Some(true),
+                        protocol: None,
+                        media_options: None,
+                        bt_options: None,
+                    })
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            } else {
+                // Closing / dismissing / returning an expired or disconnected handoff must never trap the window open.
+                Ok(())
+            }
+        }
+        Err(e) => Err(e.to_string()),
     }
 }
 

@@ -39,16 +39,51 @@
     if (picked) saveDir = picked;
   }
 
+  function isExpiredHandoffError(err: unknown): boolean {
+    return /not found|expired|disconnected/i.test(String(err));
+  }
+
   async function decide(action: 'accept' | 'return_to_browser' | 'cancel') {
+    if (action === 'cancel') {
+      busy = true;
+      await api
+        .resolveExtensionHandoff({
+          handoffId: handoff.handoffId,
+          action: 'cancel',
+          filename: null,
+          saveDir: null,
+          maxConnections: null,
+        })
+        .catch(() => {});
+      busy = false;
+      onResolved(handoff.handoffId, 'cancel');
+      return;
+    }
     busy = true;
     try {
-      await api.resolveExtensionHandoff({
-        handoffId: handoff.handoffId,
-        action,
-        filename: action === 'accept' ? filename.trim() || null : null,
-        saveDir: action === 'accept' ? saveDir.trim() || null : null,
-        maxConnections: action === 'accept' ? maxConnections : null,
-      });
+      try {
+        await api.resolveExtensionHandoff({
+          handoffId: handoff.handoffId,
+          action,
+          filename: action === 'accept' ? filename.trim() || null : null,
+          saveDir: action === 'accept' ? saveDir.trim() || null : null,
+          maxConnections: action === 'accept' ? maxConnections : null,
+        });
+      } catch (err) {
+        if (!isExpiredHandoffError(err)) throw err;
+        if (action === 'accept') {
+          await api.createTask({
+            url: handoff.url,
+            filename: filename.trim() || null,
+            browserFilenameHint: handoff.filenameHint ?? null,
+            saveDir: saveDir.trim() || handoff.suggestedDir || null,
+            maxConnections: maxConnections || handoff.defaultConnections || null,
+            referer: handoff.referer ?? null,
+            autoCategorize: false,
+            startImmediately: true,
+          });
+        }
+      }
       onResolved(handoff.handoffId, action);
     } catch (err) {
       onNotify(`处理浏览器接管失败：${err}`, true);

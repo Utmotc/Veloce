@@ -117,19 +117,60 @@
     }
   }
 
+  function isExpiredHandoffError(err: unknown): boolean {
+    return /not found|expired|disconnected/i.test(String(err));
+  }
+
   async function resolveActiveHandoff(action: 'accept' | 'return_to_browser' | 'cancel') {
     const current = activeHandoff;
-    if (!current || busy) return;
+    if (!current) {
+      await closeOrHideIfEmpty();
+      return;
+    }
+    if (action !== 'cancel' && busy) return;
     busy = true;
     errorMsg = '';
     try {
-      await api.resolveExtensionHandoff({
-        handoffId: current.handoffId,
-        action,
-        filename: action === 'accept' ? filename.trim() || null : null,
-        saveDir: action === 'accept' ? saveDir.trim() || null : null,
-        maxConnections: action === 'accept' ? maxConnections : null,
-      });
+      if (action === 'cancel') {
+        await api
+          .resolveExtensionHandoff({
+            handoffId: current.handoffId,
+            action: 'cancel',
+            filename: null,
+            saveDir: null,
+            maxConnections: null,
+          })
+          .catch(() => {});
+        pendingHandoffs = pendingHandoffs.filter((p) => p.handoffId !== current.handoffId);
+        await closeOrHideIfEmpty();
+        return;
+      }
+
+      try {
+        await api.resolveExtensionHandoff({
+          handoffId: current.handoffId,
+          action,
+          filename: action === 'accept' ? filename.trim() || null : null,
+          saveDir: action === 'accept' ? saveDir.trim() || null : null,
+          maxConnections: action === 'accept' ? maxConnections : null,
+        });
+      } catch (err) {
+        if (!isExpiredHandoffError(err)) {
+          throw err;
+        }
+        if (action === 'accept') {
+          await api.createTask({
+            url: current.url || urlInput.trim(),
+            filename: filename.trim() || null,
+            browserFilenameHint: current.filenameHint ?? null,
+            saveDir: saveDir.trim() || current.suggestedDir || null,
+            maxConnections: maxConnections || current.defaultConnections || null,
+            referer: current.referer ?? null,
+            autoCategorize: false,
+            startImmediately: true,
+          });
+        }
+      }
       pendingHandoffs = pendingHandoffs.filter((p) => p.handoffId !== current.handoffId);
       await closeOrHideIfEmpty();
     } catch (err) {
@@ -175,6 +216,9 @@
       void api.ignoreClipboardUrl(raw);
     }
     await closeOrHideIfEmpty();
+    if (pendingHandoffs.length === 0 && !clipboardItem) {
+      await api.hideHandoffWindow().catch(() => {});
+    }
   }
 
   onMount(() => {
