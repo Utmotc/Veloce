@@ -608,7 +608,12 @@ mod tests {
         db.insert_task(&task).expect("insert");
 
         let ctx = HttpDownloadContext {
-            client: reqwest::Client::builder().no_proxy().build().expect("client"),
+            client: crate::network::proxy::ProxyClient::with_detector(
+                crate::config::default_preferences().proxy,
+                crate::network::proxy::ProxyScope::Download,
+                || None,
+            )
+            .expect("client"),
             db: Arc::clone(&db),
             global_limiter: Arc::new(crate::engine::http::rate_limit::RateLimiter::new(0)),
             metrics: Arc::new(LiveTaskMetrics::new(0, None, 0)),
@@ -2076,5 +2081,387 @@ mod tests {
             b"keep-original"
         );
         engine.shutdown();
+    }
+
+    #[test]
+    fn proxy_resolution_honours_mode_scope_and_windows_formats() {
+        use crate::network::proxy::{
+            parse_windows_proxy_server, resolve_proxy_url_with, ProxyScope,
+        };
+
+        let mut cfg = ProxyConfig::default();
+        assert_eq!(cfg.mode, ProxyMode::System);
+        assert!(cfg.apply_to_downloads && cfg.apply_to_updates);
+        assert_eq!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Download, None),
+            None
+        );
+        assert_eq!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Download, Some("127.0.0.1:7890")).as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Update, Some("socks5://127.0.0.1:7891"))
+                .as_deref(),
+            Some("socks5://127.0.0.1:7891")
+        );
+
+        cfg.apply_to_updates = false;
+        assert_eq!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Update, Some("127.0.0.1:7890")),
+            None
+        );
+        assert!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Download, Some("127.0.0.1:7890")).is_some()
+        );
+
+        cfg.mode = ProxyMode::None;
+        assert_eq!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Download, Some("127.0.0.1:7890")),
+            None
+        );
+
+        cfg.mode = ProxyMode::Custom;
+        cfg.custom_url = "socks5://127.0.0.1:7891".into();
+        assert_eq!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Download, Some("127.0.0.1:7890")).as_deref(),
+            Some("socks5://127.0.0.1:7891")
+        );
+        cfg.custom_url = "   ".into();
+        assert_eq!(
+            resolve_proxy_url_with(&cfg, ProxyScope::Download, Some("127.0.0.1:7890")),
+            None
+        );
+
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            parse_windows_proxy_server(
+                "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891"
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks=127.0.0.1:7891").as_deref(),
+            Some("socks5://127.0.0.1:7891")
+        );
+        assert_eq!(parse_windows_proxy_server("  "), None);
+    }
+
+    #[tokio::test]
+    async fn proxy_client_follows_system_proxy_toggle_without_restart() {
+        use crate::network::proxy::{ProxyClient, ProxyScope};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn read_request_line(socket: &mut tokio::net::TcpStream) -> String {
+            let mut buf = vec![0u8; 4096];
+            let mut total = 0usize;
+            loop {
+                let n = socket.read(&mut buf[total..]).await.expect("read request");
+                if n == 0 {
+                    break;
+                }
+                total += n;
+                if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") || total == buf.len() {
+                    break;
+                }
+            }
+            String::from_utf8_lossy(&buf[..total])
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string()
+        }
+
+        // Origin answers directly with "origin".
+        let origin_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind origin");
+        let origin_addr = origin_listener.local_addr().expect("origin addr");
+        let origin_hits = Arc::new(AtomicUsize::new(0));
+        let origin_hits_c = Arc::clone(&origin_hits);
+        let origin_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = origin_listener.accept().await else {
+                    break;
+                };
+                let hits = Arc::clone(&origin_hits_c);
+                tokio::spawn(async move {
+                    let _ = read_request_line(&mut socket).await;
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\norigin",
+                        )
+                        .await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        // Minimal HTTP proxy: answers "proxied" and records the request line.
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind proxy");
+        let proxy_addr = proxy_listener.local_addr().expect("proxy addr");
+        let proxy_url = format!("http://{proxy_addr}");
+        let proxy_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let proxy_requests_c = Arc::clone(&proxy_requests);
+        let proxy_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = proxy_listener.accept().await else {
+                    break;
+                };
+                let requests = Arc::clone(&proxy_requests_c);
+                tokio::spawn(async move {
+                    let line = read_request_line(&mut socket).await;
+                    requests.lock().expect("proxy log lock").push(line);
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied",
+                        )
+                        .await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        // A fake incarnation of the Windows registry toggle. Empty bypass list makes
+        // the loopback origin reachable through the local proxy so we can prove routing.
+        let system_proxy: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let detector_state = Arc::clone(&system_proxy);
+        let cfg = ProxyConfig {
+            mode: ProxyMode::System,
+            bypass_list: String::new(),
+            ..crate::config::default_preferences().proxy
+        };
+        let client = ProxyClient::with_detector(cfg, ProxyScope::Download, move || {
+            detector_state.lock().ok().and_then(|guard| guard.clone())
+        })
+        .expect("proxy client");
+        let url = format!("http://{origin_addr}/file.bin");
+
+        let body = client
+            .get(&url)
+            .send()
+            .await
+            .expect("direct request")
+            .text()
+            .await
+            .expect("direct body");
+        assert_eq!(body, "origin");
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 1);
+        assert!(proxy_requests.lock().expect("lock").is_empty());
+
+        // Turn the system proxy ON: the next request must immediately use it.
+        *system_proxy.lock().expect("lock") = Some(proxy_url.clone());
+        let body = client
+            .get(&url)
+            .send()
+            .await
+            .expect("proxied request")
+            .text()
+            .await
+            .expect("proxied body");
+        assert_eq!(body, "proxied");
+        assert_eq!(
+            origin_hits.load(Ordering::SeqCst),
+            1,
+            "origin must be bypassed when proxy is ON"
+        );
+        {
+            let requests = proxy_requests.lock().expect("lock");
+            assert_eq!(requests.len(), 1);
+            assert!(
+                requests[0].starts_with(&format!("GET http://{origin_addr}/file.bin ")),
+                "unexpected proxy request line: {}",
+                requests[0]
+            );
+        }
+
+        // Turn the system proxy OFF: the next request must fall back to direct.
+        *system_proxy.lock().expect("lock") = None;
+        let body = client
+            .get(&url)
+            .send()
+            .await
+            .expect("direct fallback request")
+            .text()
+            .await
+            .expect("direct fallback body");
+        assert_eq!(body, "origin");
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(proxy_requests.lock().expect("lock").len(), 1);
+
+        // Saving settings updates both the download/update proxy handles without restart.
+        let mut custom = crate::config::default_preferences().proxy;
+        custom.mode = ProxyMode::Custom;
+        custom.custom_url = proxy_url.clone();
+        custom.bypass_list = String::new();
+        client.update_config(custom);
+        let body = client
+            .get(&url)
+            .send()
+            .await
+            .expect("custom proxy request")
+            .text()
+            .await
+            .expect("custom proxy body");
+        assert_eq!(body, "proxied");
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(proxy_requests.lock().expect("lock").len(), 2);
+
+        let mut none = crate::config::default_preferences().proxy;
+        none.mode = ProxyMode::None;
+        none.custom_url = proxy_url;
+        none.bypass_list = String::new();
+        client.update_config(none);
+        let body = client
+            .get(&url)
+            .send()
+            .await
+            .expect("forced direct request")
+            .text()
+            .await
+            .expect("forced direct body");
+        assert_eq!(body, "origin");
+        assert_eq!(origin_hits.load(Ordering::SeqCst), 3);
+        assert_eq!(proxy_requests.lock().expect("lock").len(), 2);
+
+        origin_task.abort();
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn static_update_manifest_is_mirrored_and_selects_asset_per_mode() {
+        use crate::network::mirror::candidate_urls_for_download;
+        use crate::updater::{check_for_updates_from_candidates, DEFAULT_UPDATE_MANIFEST_URL};
+        use axum::routing::get as axum_get;
+        use serde_json::json;
+
+        assert_eq!(
+            DEFAULT_UPDATE_MANIFEST_URL,
+            "https://github.com/Utmotc/Veloce/releases/latest/download/latest.json"
+        );
+        assert!(!DEFAULT_UPDATE_MANIFEST_URL.contains("api.github.com"));
+        let mirror_cfg = GithubMirrorConfig::default();
+        let manifest_candidates =
+            candidate_urls_for_download(DEFAULT_UPDATE_MANIFEST_URL, &mirror_cfg, &[]);
+        assert!(manifest_candidates.len() >= 3);
+        assert_eq!(
+            manifest_candidates[0],
+            format!("https://gh-proxy.com/{DEFAULT_UPDATE_MANIFEST_URL}")
+        );
+        assert!(manifest_candidates
+            .iter()
+            .any(|u| u == &format!("https://ghproxy.net/{DEFAULT_UPDATE_MANIFEST_URL}")));
+        assert_eq!(
+            manifest_candidates.last().map(String::as_str),
+            Some(DEFAULT_UPDATE_MANIFEST_URL)
+        );
+        assert!(manifest_candidates
+            .iter()
+            .all(|u| !u.contains("api.github.com")));
+
+        let installer_sha = "a".repeat(64);
+        let portable_sha = "b".repeat(64);
+        let installer_url = "https://github.com/Utmotc/Veloce/releases/download/v0.10.0/Veloce_0.10.0_x64-setup.exe";
+        let portable_url = "https://github.com/Utmotc/Veloce/releases/download/v0.10.0/Veloce-0.10.0-win64-portable.zip";
+        let manifest = json!({
+            "version": "0.10.0",
+            "channel": "stable",
+            "notes": "static manifest notes",
+            "publishedAt": "2026-12-19T15:00:00Z",
+            "downloadUrl": installer_url,
+            "sha256": installer_sha,
+            "assets": [
+                {"name": "latest.json", "url": "https://example.invalid/latest.json"},
+                {"name": "Veloce-0.10.0-win64-portable.zip", "url": portable_url, "sha256": portable_sha, "size": 222},
+                {"name": "Veloce_0.10.0_x64-setup.exe", "url": installer_url, "sha256": installer_sha, "size": 111}
+            ]
+        });
+        let manifest_slow = manifest.clone();
+        let manifest_good = manifest.clone();
+        let app = Router::new()
+            .route(
+                "/garbage/latest.json",
+                axum_get(|| async { "not a manifest" }),
+            )
+            .route(
+                "/slow/latest.json",
+                axum_get(move || {
+                    let body = manifest_slow.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        axum::Json(body)
+                    }
+                }),
+            )
+            .route(
+                "/good/latest.json",
+                axum_get(move || {
+                    let body = manifest_good.clone();
+                    async move { axum::Json(body) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind manifest mock");
+        let addr = listener.local_addr().expect("manifest mock addr");
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+        let cfg = UpdaterConfig::default();
+        let candidates = vec![
+            format!("http://{addr}/garbage/latest.json"),
+            format!("http://{addr}/slow/latest.json"),
+            format!("http://{addr}/good/latest.json"),
+        ];
+        let started = std::time::Instant::now();
+        let installed =
+            check_for_updates_from_candidates(&client, "0.9.3", &cfg, false, candidates.clone())
+                .await
+                .expect("installer update check");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "valid mirror must win without waiting for the slow candidate"
+        );
+        assert!(installed.has_update);
+        assert_eq!(installed.latest_version.as_deref(), Some("0.10.0"));
+        assert_eq!(installed.notes, "static manifest notes");
+        assert_eq!(installed.download_url.as_deref(), Some(installer_url));
+        assert_eq!(installed.sha256.as_deref(), Some(installer_sha.as_str()));
+
+        let portable = check_for_updates_from_candidates(&client, "0.9.3", &cfg, true, candidates)
+            .await
+            .expect("portable update check");
+        assert!(portable.has_update);
+        assert_eq!(portable.download_url.as_deref(), Some(portable_url));
+        assert_eq!(portable.sha256.as_deref(), Some(portable_sha.as_str()));
+
+        // Already-current installs report no update but still expose manifest metadata.
+        let current = check_for_updates_from_candidates(
+            &client,
+            "0.10.0",
+            &cfg,
+            false,
+            vec![format!("http://{addr}/good/latest.json")],
+        )
+        .await
+        .expect("current version check");
+        assert!(!current.has_update);
+        assert_eq!(current.latest_version.as_deref(), Some("0.10.0"));
+
+        srv.abort();
     }
 }

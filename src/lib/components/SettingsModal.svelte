@@ -123,7 +123,7 @@
   let updateProgress = $state<UpdateProgressEvent | null>(null);
   let applyingUpdate = $state(false);
   let showAdvancedUpdate = $state(false);
-  let expandedChangelogVersion = $state<string>(CHANGELOG_ENTRIES[0]?.version ?? '0.9.3');
+  let expandedChangelogVersion = $state<string>(CHANGELOG_ENTRIES[0]?.version ?? '0.10.0');
 
   // Set store URLs once approved on Edge Add-ons / Firefox AMO to enable one-click install buttons.
   const EDGE_STORE_URL = '';
@@ -970,7 +970,7 @@
       {/if}
     </nav>
     <div class="pt-3 px-3 text-[11px] text-[var(--text-secondary)]" title={appInfo?.dataDir}>
-      Veloce v {appInfo?.version ?? '0.9.3'} · {appInfo?.portableMode ? '便携版' : '安装版'}
+      Veloce v {appInfo?.version ?? '0.10.0'} · {appInfo?.portableMode ? '便携版' : '安装版'}
     </div>
   </aside>
   <div class="flex-1 flex flex-col min-w-0 h-full">
@@ -1151,7 +1151,7 @@
             <div class="flex items-center justify-between gap-4">
               <div>
                 <div class="text-[13px] font-medium text-[var(--text-primary)]">作用域代理模式</div>
-                <div class="text-[11.5px] text-[var(--text-muted)]">可精细控制代理应用于下载、镜像探测或更新</div>
+                <div class="text-[11.5px] text-[var(--text-muted)]">「自动跟随系统代理」会在每次请求时实时检测代理开关，可精细控制代理应用于下载、镜像探测或更新</div>
               </div>
               <Select
                 size="sm"
@@ -1168,10 +1168,15 @@
 
             {#if draft.proxy.mode === 'system'}
               <div class="text-[12px] px-3.5 py-2.5 rounded-[11px] bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                当前检测到的系统代理：
-                <span class="font-mono text-[var(--text-primary)]">
-                  {detectedProxy ?? '未检测到活动代理（直连）'}
-                </span>
+                <div>
+                  当前检测到的系统代理：
+                  <span class="font-mono text-[var(--text-primary)]">
+                    {detectedProxy ?? '未检测到活动代理（直连）'}
+                  </span>
+                </div>
+                <div class="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+                  打开代理软件后自动走系统代理，关闭后自动回退到本机网络直连；无需重启 Veloce，也无需手动切换为「不使用代理」。
+                </div>
               </div>
             {/if}
 
@@ -1741,7 +1746,7 @@
           <div class="flex items-start justify-between gap-4">
             <div class="space-y-1">
               <div class="flex items-center gap-2">
-                <span class="text-[16px] font-bold text-[var(--text-primary)]">Veloce v {appInfo?.version ?? '0.9.3'}</span>
+                <span class="text-[16px] font-bold text-[var(--text-primary)]">Veloce v {appInfo?.version ?? '0.10.0'}</span>
                 <Badge variant="secondary" size="xs">{draft.updater.channel === 'beta' ? '测试版通道' : '稳定版通道'}</Badge>
               </div>
               <div class="text-[12px] text-[var(--text-muted)]">
@@ -1749,10 +1754,10 @@
                   {#if updateResult.hasUpdate}
                     发现新版本 v {updateResult.latestVersion}
                   {:else}
-                    当前已是最新版本（已检查 {updateResult.latestVersion || appInfo?.version || '0.9.3'}）
+                    当前已是最新版本（已检查 {updateResult.latestVersion || appInfo?.version || '0.10.0'}）
                   {/if}
                 {:else}
-                  通过 GitHub Releases（Utmotc/Veloce）检查更新，校验 SHA-256 后一键静默升级并重启，无需手动安装
+                  通过随 Release 发布的静态更新清单 latest.json（内置 GitHub 镜像加速、自动回退直链）检查更新，不消耗 GitHub API 配额；校验 SHA-256 后一键静默升级并重启，无需手动安装
                 {/if}
               </div>
             </div>
@@ -1858,7 +1863,7 @@
 
           <div class="rows border-t border-[var(--border-subtle)] pt-1">
             <div>
-              <span>启动时自动检查更新<small>后台静默检查 GitHub Releases 最新版本，不打扰日常下载</small></span>
+              <span>启动时自动检查更新<small>后台静默检查静态更新清单的最新版本，不打扰日常下载</small></span>
               <Switch bind:checked={draft.updater.autoCheck} ariaLabel="启动时自动检查更新" />
             </div>
           </div>
@@ -1887,7 +1892,7 @@
                 >
                   <div class="flex items-center gap-2.5">
                     <span class="text-[13.5px] font-bold text-[var(--text-primary)]">v {entry.version}</span>
-                    <Badge variant={entry.version === (appInfo?.version ?? '0.9.3') ? 'soft' : 'secondary'} size="xs">
+                    <Badge variant={entry.version === (appInfo?.version ?? '0.10.0') ? 'soft' : 'secondary'} size="xs">
                       {entry.tag}
                     </Badge>
                     <span class="text-[11.5px] text-[var(--text-muted)] tabular-nums">{entry.date}</span>
@@ -1920,7 +1925,10 @@
           </button>
           {#if showAdvancedUpdate}
             <div class="px-5 pb-4 pt-1 space-y-2.5 border-t border-[var(--border-subtle)]">
-              <Input type="url" bind:value={draft.updater.manifestUrl} placeholder="默认：https://api.github.com/repos/Utmotc/Veloce/releases（留空使用官方仓库）" class="h-8.5 text-[12px] font-mono bg-[var(--bg-surface)]" />
+              <Input type="url" bind:value={draft.updater.manifestUrl} placeholder="默认：https://github.com/Utmotc/Veloce/releases/latest/download/latest.json（留空使用官方静态清单）" class="h-8.5 text-[12px] font-mono bg-[var(--bg-surface)]" />
+              <div class="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                留空即使用官方 latest.json；GitHub 地址会自动并行尝试内置镜像并回退直链。也兼容自定义的单一资产清单或 GitHub Releases API JSON 地址。
+              </div>
               <Input type="text" bind:value={draft.updater.publicKey} placeholder="可选：Minisign 公钥（配置后强制验签防篡改）" class="h-8.5 text-[12px] font-mono bg-[var(--bg-surface)]" />
             </div>
           {/if}
@@ -1935,7 +1943,7 @@
             <div class="min-w-0 space-y-1">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-[18px] font-bold text-[var(--text-primary)]">Veloce</span>
-                <Badge variant="soft" size="xs">v {appInfo?.version ?? '0.9.3'}</Badge>
+                <Badge variant="soft" size="xs">v {appInfo?.version ?? '0.10.0'}</Badge>
                 <Badge variant="success" size="xs">MIT 开源</Badge>
               </div>
               <div class="text-[12.5px] text-[var(--text-secondary)]">

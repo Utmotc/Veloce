@@ -6,6 +6,7 @@ import path from 'node:path';
 
 const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 4188, open: false } });
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL ?? 'msedge', headless: true });
+const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const errors = [];
 try {
   // Start at the user's preferred default window size (896x676)
@@ -28,7 +29,7 @@ try {
 
   const root = page.locator('html');
   assert.equal(await root.getAttribute('data-surface'), 'glass');
-  await page.getByText('v 0.9.3', { exact: true }).waitFor();
+  await page.getByText('v ' + version, { exact: true }).waitFor();
   assert.equal(await button('视频媒体').count(), 0, 'Categories should default to collapsed');
   await shot('default-896x676');
 

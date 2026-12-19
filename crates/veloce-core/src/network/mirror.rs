@@ -24,6 +24,7 @@ pub fn is_github_download_url(raw_url: &str) -> bool {
     if host == "github.com" {
         let path = parsed.path().to_ascii_lowercase();
         return path.contains("/releases/download/")
+            || path.contains("/releases/latest/download/")
             || path.contains("/archive/")
             || path.contains("/raw/")
             || path.ends_with(".zip")

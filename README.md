@@ -41,8 +41,10 @@
   可自定义多个快捷下载目录标签，在新建面板一键切换，并与按扩展名自动分类规则无缝协同；未完成任务删除移入回收站时仅清理临时分片，绝不误删同名已有文件。
 - **🎨 精致毛玻璃 UI 与后台静默驻留**
   整窗浅色 / 深色 / 跟随系统毛玻璃材质，18px 统一圆角，可拖动自适应宽度的侧边栏（图标悬停动效由 Anime.js 驱动），支持**开机自动启动并静默到托盘**；托盘图标与任务栏图标随深浅主题实时同步。
+- **🌐 系统代理自动跟随**
+  默认「自动跟随系统代理」会在每次请求、重试与更新检查时实时读取系统代理开关：打开代理软件自动走代理，关闭后立即回退本机网络直连，无需重启或手动切换模式；代理变化时自动重建连接池。
 - **🔄 一键静默自动更新**
-  内置 GitHub Releases 在线检查更新，自动按安装版 / 便携版匹配对应资产、实时显示下载进度并校验 `SHA256SUMS.txt`，校验通过后直接静默覆盖并自动重启（无需手动运行安装向导）。
+  默认从随 Release 发布的静态清单 `latest.json` 检查更新，内置 GitHub 镜像节点并发加速并自动回退直链，**不调用 `api.github.com`、不受 60 次/小时 API 限流影响**，国内直连也可用；自动按安装版 / 便携版匹配对应资产、实时显示下载进度并校验 SHA-256，校验通过后直接静默覆盖并自动重启（无需手动运行安装向导）。
 - **🔐 凭据保险箱 & 自动化生态**
   支持 AES-256-GCM 加密凭据保险箱与无痕隔离登录窗口捕获 Cookie；内置本地 REST API、MCP 服务（HTTP / stdio）、Webhook HMAC 回调与下载完成脚本钩子。
 
@@ -68,14 +70,14 @@
 
 前往 [GitHub Releases](https://github.com/Utmotc/Veloce/releases/latest) 获取最新 Windows x64 构建：
 
-- **安装版（推荐）**：`Veloce_0.9.3_x64-setup.exe`
-- **便携版**：`Veloce-0.9.3-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
+- **安装版（推荐）**：`Veloce_0.10.0_x64-setup.exe`
+- **便携版**：`Veloce-0.10.0-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
 - **浏览器扩展商店包**：`veloce-connect-edge-v0.9.1.zip`（Edge Add-ons） / `veloce-connect-firefox-v0.9.1.zip`（Firefox AMO，位于 [v0.9.1 Release](https://github.com/Utmotc/Veloce/releases/tag/v0.9.1)，扩展无改动时不重复打包）
 - **校验文件**：`SHA256SUMS.txt`
 
 > 💡 **校验文件完整性（PowerShell）**：
 > ```powershell
-> Get-FileHash .\Veloce_0.9.3_x64-setup.exe -Algorithm SHA256
+> Get-FileHash .\Veloce_0.10.0_x64-setup.exe -Algorithm SHA256
 > ```
 
 ---
@@ -125,9 +127,11 @@ cargo clippy --workspace --all-targets
 # 5. 构建 Release CLI、NSIS 安装包与便携版（仅在扩展有改动时执行 package-extensions.ps1）
 cargo build --release --bin veloce-cli
 npm run tauri:build
-powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.9.3
+powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.10.0
 python scripts/verify-release.py
 ```
+
+`package-release.ps1` 会自动生成 `dist-release/latest.json`（汇总安装版 / 便携版下载地址、大小与 SHA-256，并附带 `docs/release-notes/v<版本>.md` 更新说明）；GitHub Actions 在签名后会刷新该清单并随 Release 一起上传，无需再手工维护更新源。
 
 ---
 

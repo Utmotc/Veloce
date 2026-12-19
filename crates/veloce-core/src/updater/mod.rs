@@ -4,6 +4,7 @@ use crate::types::{
     GithubMirrorConfig, MirrorBenchmarkResult, UpdateCheckResult, UpdateManifest,
     UpdateProgressEvent, UpdaterConfig,
 };
+use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
@@ -12,8 +13,14 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_GITHUB_RELEASES_URL: &str =
-    "https://api.github.com/repos/Utmotc/Veloce/releases";
+/// Default update source: a static manifest uploaded with every GitHub Release.
+/// It is fetched through the built-in GitHub mirrors first (see `check_for_updates_with_options`),
+/// so update checks never depend on the rate-limited GitHub REST API.
+pub const DEFAULT_UPDATE_MANIFEST_URL: &str =
+    "https://github.com/Utmotc/Veloce/releases/latest/download/latest.json";
+
+const MANIFEST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(12);
+const UPDATE_ASSET_HEADERS_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedVersion {
@@ -127,79 +134,168 @@ pub fn parse_sha256sums_for(text: &str, asset_name: &str) -> Option<String> {
     None
 }
 
-/// Check for updates from either a custom Veloce manifest JSON or a GitHub Releases API endpoint.
-pub async fn check_for_updates(
-    client: &reqwest::Client,
-    current_version: &str,
-    cfg: &UpdaterConfig,
-) -> VeloceResult<UpdateCheckResult> {
-    check_for_updates_for_mode(client, current_version, cfg, false).await
+fn non_empty(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
-/// Check for updates choosing the best asset for installed (`-setup.exe`) or portable (`-portable.zip`) mode.
-pub async fn check_for_updates_for_mode(
-    client: &reqwest::Client,
-    current_version: &str,
-    cfg: &UpdaterConfig,
+/// Rank release assets so installed builds prefer `-setup.exe` and portable builds
+/// prefer `-portable.zip`, while ignoring metadata files uploaded alongside them.
+fn preferred_asset_index<T>(
+    assets: &[T],
     prefer_portable: bool,
-) -> VeloceResult<UpdateCheckResult> {
-    let channel = if cfg.channel.eq_ignore_ascii_case("beta") {
-        "beta".to_string()
-    } else {
-        "stable".to_string()
-    };
-
-    let url = if cfg.manifest_url.trim().is_empty() {
-        DEFAULT_GITHUB_RELEASES_URL
-    } else {
-        cfg.manifest_url.trim()
-    };
-    let resp = client
-        .get(url)
-        .header("User-Agent", format!("Veloce/{current_version}"))
-        .header("Accept", "application/vnd.github+json, application/json")
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Err(VeloceError::HttpStatus {
-            status: resp.status().as_u16(),
-            message: format!("请求更新源失败 ({url})"),
-        });
+    name_of: impl Fn(&T) -> String,
+) -> Option<usize> {
+    let mut best: Option<(u8, usize)> = None;
+    for (idx, asset) in assets.iter().enumerate() {
+        let name = name_of(asset).to_ascii_lowercase();
+        if name == "sha256sums.txt" || name == "latest.json" || name.ends_with(".minisig") {
+            continue;
+        }
+        let rank = if prefer_portable {
+            if name.ends_with("-portable.zip") {
+                0
+            } else if name.ends_with(".zip") {
+                1
+            } else if name.ends_with("-setup.exe") {
+                2
+            } else if name.ends_with(".exe") {
+                3
+            } else {
+                4
+            }
+        } else if name.ends_with("-setup.exe") {
+            0
+        } else if name.ends_with(".exe") {
+            1
+        } else if name.ends_with("-portable.zip") {
+            2
+        } else if name.ends_with(".zip") {
+            3
+        } else {
+            4
+        };
+        if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+            best = Some((rank, idx));
+        }
     }
-    let body = resp.text().await?;
+    best.map(|(_, idx)| idx)
+}
 
-    if let Ok(manifest) = serde_json::from_str::<UpdateManifest>(&body) {
-        if channel == "stable" && manifest.channel.eq_ignore_ascii_case("beta") {
-            return Ok(UpdateCheckResult {
-                current_version: current_version.to_string(),
-                latest_version: Some(manifest.version),
-                has_update: false,
-                channel,
-                notes: "当前稳定通道忽略 beta 测试版本".to_string(),
-                download_url: None,
-                sha256: None,
-                minisig: None,
+struct SelectedManifestAsset {
+    url: String,
+    sha256: Option<String>,
+    minisig: Option<String>,
+}
+
+fn select_manifest_asset(
+    manifest: &UpdateManifest,
+    prefer_portable: bool,
+) -> Option<SelectedManifestAsset> {
+    if let Some(idx) = preferred_asset_index(&manifest.assets, prefer_portable, |a| a.name.clone())
+    {
+        let asset = &manifest.assets[idx];
+        let url = asset.url.trim();
+        if !url.is_empty() {
+            let is_primary = manifest.download_url.trim().is_empty()
+                || manifest.download_url.trim() == url;
+            return Some(SelectedManifestAsset {
+                url: url.to_string(),
+                sha256: non_empty(&asset.sha256)
+                    .or_else(|| is_primary.then(|| non_empty(&manifest.sha256)).flatten()),
+                minisig: non_empty(&asset.minisig)
+                    .or_else(|| is_primary.then(|| non_empty(&manifest.minisig)).flatten()),
             });
         }
-        let has_update = is_newer_version(current_version, &manifest.version);
-        return Ok(UpdateCheckResult {
-            current_version: current_version.to_string(),
-            latest_version: Some(manifest.version),
-            has_update,
-            channel,
-            notes: manifest.notes,
-            download_url: Some(manifest.download_url),
-            sha256: manifest.sha256,
-            minisig: manifest.minisig,
-        });
     }
 
-    // Fallback: GitHub Releases API (single object or array of releases)
-    let releases: Vec<GithubRelease> = if let Ok(list) = serde_json::from_str(&body) {
+    // Legacy single-asset manifest (and compatibility with custom v1 manifests).
+    let url = manifest.download_url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    Some(SelectedManifestAsset {
+        url: url.to_string(),
+        sha256: non_empty(&manifest.sha256),
+        minisig: non_empty(&manifest.minisig),
+    })
+}
+
+fn update_result_from_manifest(
+    manifest: UpdateManifest,
+    current_version: &str,
+    channel: &str,
+    prefer_portable: bool,
+) -> UpdateCheckResult {
+    if channel == "stable" && manifest.channel.eq_ignore_ascii_case("beta") {
+        return UpdateCheckResult {
+            current_version: current_version.to_string(),
+            latest_version: Some(manifest.version),
+            has_update: false,
+            channel: channel.to_string(),
+            notes: "当前稳定通道忽略 beta 测试版本".to_string(),
+            download_url: None,
+            sha256: None,
+            minisig: None,
+        };
+    }
+
+    let has_update = is_newer_version(current_version, &manifest.version);
+    let selected = select_manifest_asset(&manifest, prefer_portable);
+    UpdateCheckResult {
+        current_version: current_version.to_string(),
+        latest_version: Some(manifest.version),
+        has_update,
+        channel: channel.to_string(),
+        notes: manifest.notes,
+        download_url: selected.as_ref().map(|a| a.url.clone()),
+        sha256: selected.as_ref().and_then(|a| a.sha256.clone()),
+        minisig: selected.as_ref().and_then(|a| a.minisig.clone()),
+    }
+}
+
+async fn fetch_manifest_body(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+) -> Result<String, String> {
+    let send = client
+        .get(url)
+        .header("User-Agent", user_agent)
+        .header("Accept", "application/json")
+        .header("Cache-Control", "no-cache")
+        .send();
+    let resp = match tokio::time::timeout(MANIFEST_ATTEMPT_TIMEOUT, send).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(err)) => return Err(err.to_string()),
+        Err(_) => return Err("请求超时".to_string()),
+    };
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    match tokio::time::timeout(MANIFEST_ATTEMPT_TIMEOUT, resp.text()).await {
+        Ok(Ok(body)) => Ok(body),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(_) => Err("读取响应超时".to_string()),
+    }
+}
+
+/// Legacy compatibility: parse a GitHub Releases API response (single object or array).
+async fn update_result_from_github_release_api(
+    client: &reqwest::Client,
+    body: &str,
+    current_version: &str,
+    channel: &str,
+    prefer_portable: bool,
+) -> Result<UpdateCheckResult, String> {
+    let releases: Vec<GithubRelease> = if let Ok(list) = serde_json::from_str(body) {
         list
     } else {
-        vec![serde_json::from_str(&body)
-            .map_err(|e| VeloceError::InvalidInput(format!("无法解析更新清单 JSON: {e}")))?]
+        vec![serde_json::from_str(body)
+            .map_err(|e| format!("无法解析更新清单 JSON: {e}"))?]
     };
 
     let selected = releases
@@ -211,7 +307,7 @@ pub async fn check_for_updates_for_mode(
             current_version: current_version.to_string(),
             latest_version: Some(current_version.to_string()),
             has_update: false,
-            channel,
+            channel: channel.to_string(),
             notes: "暂无已发布的远端版本".to_string(),
             download_url: None,
             sha256: None,
@@ -219,55 +315,8 @@ pub async fn check_for_updates_for_mode(
         });
     };
 
-    let picked_asset = if prefer_portable {
-        rel.assets
-            .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
-            })
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-            })
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-            })
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| !a.name.eq_ignore_ascii_case("sha256sums.txt"))
-            })
-    } else {
-        rel.assets
-            .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-            })
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
-            })
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
-            })
-            .or_else(|| {
-                rel.assets
-                    .iter()
-                    .find(|a| !a.name.eq_ignore_ascii_case("sha256sums.txt"))
-            })
-    };
+    let picked_idx = preferred_asset_index(&rel.assets, prefer_portable, |a| a.name.clone());
+    let picked_asset = picked_idx.map(|idx| &rel.assets[idx]);
 
     let mut sha256 = None;
     if let Some(asset) = picked_asset {
@@ -287,7 +336,7 @@ pub async fn check_for_updates_for_mode(
             {
                 if sums_resp.status().is_success() {
                     if let Ok(sums_text) = sums_resp.text().await {
-                        sha256 = parse_sha256sums_for(&sums_text, &asset.name);
+                        sha256 = parse_sha256sums_for(&sums_text, asset.name.as_str());
                     }
                 }
             }
@@ -301,12 +350,128 @@ pub async fn check_for_updates_for_mode(
         current_version: current_version.to_string(),
         latest_version: Some(latest),
         has_update,
-        channel,
+        channel: channel.to_string(),
         notes: rel.body,
         download_url: picked_asset.map(|a| a.browser_download_url.clone()),
         sha256,
         minisig: None,
     })
+}
+
+/// Check for updates from the static release manifest (default) or a custom Veloce
+/// manifest / GitHub Releases API URL. Mirrors from `mirror_cfg` are tried first for
+/// GitHub URLs, concurrently, with the direct origin included as fallback.
+pub async fn check_for_updates_with_options(
+    client: &reqwest::Client,
+    current_version: &str,
+    cfg: &UpdaterConfig,
+    prefer_portable: bool,
+    mirror_cfg: &GithubMirrorConfig,
+    mirror_benches: &[MirrorBenchmarkResult],
+) -> VeloceResult<UpdateCheckResult> {
+    let manifest_url = if cfg.manifest_url.trim().is_empty() {
+        DEFAULT_UPDATE_MANIFEST_URL
+    } else {
+        cfg.manifest_url.trim()
+    };
+    let candidates = candidate_urls_for_download(manifest_url, mirror_cfg, mirror_benches);
+    check_for_updates_from_candidates(client, current_version, cfg, prefer_portable, candidates)
+        .await
+}
+
+/// Fetch and parse a manifest from an explicit ordered candidate list.
+/// Requests are hedged concurrently so a dead mirror only delays the check until
+/// another candidate answers; the first valid manifest/API response wins.
+pub(crate) async fn check_for_updates_from_candidates(
+    client: &reqwest::Client,
+    current_version: &str,
+    cfg: &UpdaterConfig,
+    prefer_portable: bool,
+    candidates: Vec<String>,
+) -> VeloceResult<UpdateCheckResult> {
+    let channel = if cfg.channel.eq_ignore_ascii_case("beta") {
+        "beta".to_string()
+    } else {
+        "stable".to_string()
+    };
+
+    let user_agent = format!("Veloce/{current_version}");
+
+    let mut pending = FuturesUnordered::new();
+    for url in candidates {
+        let client_c = client.clone();
+        let user_agent_c = user_agent.clone();
+        pending.push(async move {
+            let result = fetch_manifest_body(&client_c, &url, &user_agent_c).await;
+            (url, result)
+        });
+    }
+
+    let mut failures: Vec<String> = Vec::new();
+    while let Some((url, result)) = pending.next().await {
+        match result {
+            Ok(body) => {
+                if let Ok(manifest) = serde_json::from_str::<UpdateManifest>(&body) {
+                    if !manifest.version.trim().is_empty() {
+                        return Ok(update_result_from_manifest(
+                            manifest,
+                            current_version,
+                            &channel,
+                            prefer_portable,
+                        ));
+                    }
+                    failures.push(format!("{url}: 更新清单缺少 version"));
+                    continue;
+                }
+                match update_result_from_github_release_api(
+                    client,
+                    &body,
+                    current_version,
+                    &channel,
+                    prefer_portable,
+                )
+                .await
+                {
+                    Ok(result) => return Ok(result),
+                    Err(err) => failures.push(format!("{url}: {err}")),
+                }
+            }
+            Err(err) => failures.push(format!("{url}: {err}")),
+        }
+    }
+
+    Err(VeloceError::Network(format!(
+        "检查更新失败，所有更新源均不可用：{}",
+        failures.join("；")
+    )))
+}
+
+/// Convenience wrapper using the built-in mirrors for GitHub URLs.
+pub async fn check_for_updates(
+    client: &reqwest::Client,
+    current_version: &str,
+    cfg: &UpdaterConfig,
+) -> VeloceResult<UpdateCheckResult> {
+    check_for_updates_for_mode(client, current_version, cfg, false).await
+}
+
+/// Check for updates choosing the best asset for installed (`-setup.exe`) or portable (`-portable.zip`) mode.
+pub async fn check_for_updates_for_mode(
+    client: &reqwest::Client,
+    current_version: &str,
+    cfg: &UpdaterConfig,
+    prefer_portable: bool,
+) -> VeloceResult<UpdateCheckResult> {
+    let mirror_cfg = GithubMirrorConfig::default();
+    check_for_updates_with_options(
+        client,
+        current_version,
+        cfg,
+        prefer_portable,
+        &mirror_cfg,
+        &[],
+    )
+    .await
 }
 
 /// Download an update package (using GitHub mirror fallback), verify SHA-256 and optional
@@ -366,19 +531,22 @@ where
     let mut bytes_downloaded = false;
 
     for url in candidates {
-        let resp = match client
+        let send = client
             .get(&url)
-            .header("User-Agent", "Veloce-Updater/0.9")
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => r,
-            Ok(r) => {
+            .header("User-Agent", format!("Veloce-Updater/{}", check.current_version))
+            .send();
+        let resp = match tokio::time::timeout(UPDATE_ASSET_HEADERS_TIMEOUT, send).await {
+            Ok(Ok(r)) if r.status().is_success() => r,
+            Ok(Ok(r)) => {
                 last_err = format!("HTTP {}", r.status());
                 continue;
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 last_err = e.to_string();
+                continue;
+            }
+            Err(_) => {
+                last_err = format!("{url}: 请求超时");
                 continue;
             }
         };

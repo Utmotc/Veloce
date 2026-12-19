@@ -10,6 +10,7 @@ use crate::engine::media::m3u8::{
 use crate::engine::media::mpd::{is_dash_url_or_mime, parse_mpd};
 use crate::error::{VeloceError, VeloceResult};
 use crate::naming::{resolve_conflict_path, sanitize_filename};
+use crate::network::proxy::ProxyClient;
 use crate::types::{
     MediaProbeResult, MediaTaskOptions, MediaTrack, TaskProtocol, TaskRecord, TaskStatus,
 };
@@ -29,7 +30,7 @@ use url::Url;
 const LIVE_STALE_TIMEOUT_SECS: u64 = 300; // 5 minutes without new segments
 
 pub struct MediaDownloadContext {
-    pub client: reqwest::Client,
+    pub client: ProxyClient,
     pub db: Arc<Database>,
     pub data_dir: PathBuf,
     pub metrics: Arc<LiveTaskMetrics>,
@@ -243,7 +244,7 @@ fn media_work_dir(save_dir: &str, task_id: &str) -> PathBuf {
 }
 
 async fn fetch_text(
-    client: &reqwest::Client,
+    client: &ProxyClient,
     url: &str,
     headers: &reqwest::header::HeaderMap,
 ) -> VeloceResult<(String, String)> {
@@ -260,7 +261,7 @@ async fn fetch_text(
 }
 
 async fn fetch_bytes_with_retry(
-    client: &reqwest::Client,
+    client: &ProxyClient,
     url: &str,
     headers: &reqwest::header::HeaderMap,
     cancel: &CancellationToken,
@@ -591,7 +592,7 @@ async fn download_hls_vod_track(
 async fn maybe_decrypt_segment(
     raw: &[u8],
     seg: &HlsSegment,
-    client: &reqwest::Client,
+    client: &ProxyClient,
     headers: &reqwest::header::HeaderMap,
     key_cache: &Arc<tokio::sync::Mutex<HashMap<String, [u8; 16]>>>,
     cancel: &CancellationToken,
@@ -608,7 +609,7 @@ async fn maybe_decrypt_segment(
 
 async fn fetch_hls_key(
     key_info: &HlsKeyInfo,
-    client: &reqwest::Client,
+    client: &ProxyClient,
     headers: &reqwest::header::HeaderMap,
     key_cache: &Arc<tokio::sync::Mutex<HashMap<String, [u8; 16]>>>,
     cancel: &CancellationToken,

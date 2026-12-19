@@ -21,7 +21,9 @@ use crate::naming::{
 use crate::network::mirror::{
     benchmark_mirrors, candidate_urls_for_download, DEFAULT_GITHUB_TEST_URL,
 };
-use crate::network::proxy::{build_http_client, detect_system_proxy as os_detect_system_proxy, ProxyScope};
+use crate::network::proxy::{
+    build_http_client, detect_system_proxy as os_detect_system_proxy, ProxyClient, ProxyScope,
+};
 use crate::types::{
     AppInfo, BatchCreateRequest, BatchPreviewItem, BtProbeResult, CategoryRule, CreateTaskRequest,
     DbIntegrityReport, DiagnosticExportResult, ExtractResult, FfmpegStatus, GlobalSnapshot,
@@ -31,7 +33,7 @@ use crate::types::{
     UpdateProgressEvent, VaultAccountSummary, VaultSecret,
 };
 use crate::updater::{
-    check_for_updates_for_mode, download_and_verify_update_with_progress,
+    check_for_updates_with_options, download_and_verify_update_with_progress,
 };
 use crate::vault::CredentialVault;
 use crate::verify::{atomic_exclusive_rename, compute_file_hash};
@@ -63,7 +65,8 @@ pub struct VeloceEngine {
     vault: Arc<CredentialVault>,
     extensions: Arc<ExtensionManager>,
     bt: Arc<BtEngine>,
-    download_client: RwLock<reqwest::Client>,
+    download_client: ProxyClient,
+    update_client: ProxyClient,
     global_limiter: Arc<RateLimiter>,
     prefs: RwLock<Preferences>,
     mirror_benchmarks: RwLock<Vec<MirrorBenchmarkResult>>,
@@ -129,7 +132,8 @@ impl VeloceEngine {
         let prefs = db.load_preferences()?;
         let bt = Arc::new(BtEngine::new(PathBuf::from(&prefs.default_download_dir)));
         let global_limiter = Arc::new(RateLimiter::new(prefs.global_speed_limit_bps));
-        let download_client = build_http_client(&prefs.proxy, ProxyScope::Download)?;
+        let download_client = ProxyClient::new(prefs.proxy.clone(), ProxyScope::Download)?;
+        let update_client = ProxyClient::new(prefs.proxy.clone(), ProxyScope::Update)?;
 
         let (snapshot_tx, _) = broadcast::channel(32);
         let mut history = VecDeque::with_capacity(SPEED_HISTORY_LEN);
@@ -145,7 +149,8 @@ impl VeloceEngine {
             vault,
             extensions,
             bt,
-            download_client: RwLock::new(download_client),
+            download_client,
+            update_client,
             global_limiter,
             prefs: RwLock::new(prefs),
             mirror_benchmarks: RwLock::new(Vec::new()),
@@ -214,10 +219,8 @@ impl VeloceEngine {
             next.default_download_dir = normalize_display_path(&crate::config::default_download_dir());
         }
         self.db.save_preferences(&next)?;
-        let new_client = build_http_client(&next.proxy, ProxyScope::Download)?;
-        if let Ok(mut cg) = self.download_client.write() {
-            *cg = new_client;
-        }
+        self.download_client.update_config(next.proxy.clone());
+        self.update_client.update_config(next.proxy.clone());
         if let Ok(mut g) = self.prefs.write() {
             *g = next.clone();
         }
@@ -228,10 +231,11 @@ impl VeloceEngine {
     }
 
     fn current_download_client(&self) -> reqwest::Client {
-        self.download_client
-            .read()
-            .map(|c| c.clone())
-            .unwrap_or_else(|_| reqwest::Client::new())
+        self.download_client.current()
+    }
+
+    fn current_update_client(&self) -> reqwest::Client {
+        self.update_client.current()
     }
 
     pub fn apply_speed_schedule(&self) {
@@ -492,12 +496,15 @@ impl VeloceEngine {
 
     pub async fn check_for_updates(&self) -> VeloceResult<UpdateCheckResult> {
         let prefs = self.preferences();
-        let client = self.current_download_client();
-        check_for_updates_for_mode(
+        let benches = self.get_mirror_benchmarks();
+        let client = self.current_update_client();
+        check_for_updates_with_options(
             &client,
             env!("CARGO_PKG_VERSION"),
             &prefs.updater,
             self.paths.portable_mode,
+            &prefs.github_mirror,
+            &benches,
         )
         .await
     }
@@ -518,7 +525,7 @@ impl VeloceEngine {
         F: FnMut(UpdateProgressEvent),
     {
         let prefs = self.preferences();
-        let client = self.current_download_client();
+        let client = self.current_update_client();
         let benches = self.get_mirror_benchmarks();
         download_and_verify_update_with_progress(
             &client,
@@ -1184,9 +1191,9 @@ impl VeloceEngine {
         let engine_c = Arc::clone(self);
         let prefs = self.preferences();
         let cached_benches = self.get_mirror_benchmarks();
-        let client = self.current_download_client();
+        let client = self.download_client.clone();
         let auto_cfg = prefs.automation.clone();
-        let hook_client = client.clone();
+        let hook_client = self.current_download_client();
 
         self.runtime.spawn(async move {
             let res = match task.protocol {

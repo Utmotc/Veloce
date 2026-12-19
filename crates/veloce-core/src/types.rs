@@ -407,27 +407,27 @@ pub fn default_github_mirrors() -> Vec<GithubMirrorEntry> {
             enabled: true,
         },
         GithubMirrorEntry {
-            id: "ghfast".to_string(),
-            name: "ghfast.top".to_string(),
-            prefix: "https://ghfast.top/".to_string(),
-            enabled: true,
-        },
-        GithubMirrorEntry {
-            id: "mirror-ghproxy".to_string(),
-            name: "mirror.ghproxy.com".to_string(),
-            prefix: "https://mirror.ghproxy.com/".to_string(),
-            enabled: true,
-        },
-        GithubMirrorEntry {
             id: "ghproxy-net".to_string(),
             name: "ghproxy.net".to_string(),
             prefix: "https://ghproxy.net/".to_string(),
             enabled: true,
         },
         GithubMirrorEntry {
+            id: "ghfast".to_string(),
+            name: "ghfast.top".to_string(),
+            prefix: "https://ghfast.top/".to_string(),
+            enabled: true,
+        },
+        GithubMirrorEntry {
             id: "gh-llkk".to_string(),
             name: "gh.llkk.cc".to_string(),
             prefix: "https://gh.llkk.cc/".to_string(),
+            enabled: true,
+        },
+        GithubMirrorEntry {
+            id: "mirror-ghproxy".to_string(),
+            name: "mirror.ghproxy.com".to_string(),
+            prefix: "https://mirror.ghproxy.com/".to_string(),
             enabled: true,
         },
     ]
@@ -1121,6 +1121,20 @@ impl Default for UpdaterConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateAsset {
+    pub name: String,
+    #[serde(alias = "download_url", alias = "browser_download_url")]
+    pub url: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub minisig: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateManifest {
     pub version: String,
     #[serde(default = "default_update_channel")]
@@ -1129,11 +1143,17 @@ pub struct UpdateManifest {
     pub notes: String,
     #[serde(default)]
     pub published_at: Option<String>,
+    #[serde(default)]
     pub download_url: String,
     #[serde(default)]
     pub sha256: Option<String>,
     #[serde(default)]
     pub minisig: Option<String>,
+    /// Per-mode assets (installer / portable). When present the updater picks the
+    /// asset matching how Veloce is currently running; top-level download_url/sha256
+    /// remain the legacy single-asset fallback.
+    #[serde(default)]
+    pub assets: Vec<UpdateAsset>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -3,6 +3,7 @@ use crate::engine::http::probe::{build_headers, probe_http_raw};
 use crate::engine::http::rate_limit::RateLimiter;
 use crate::error::{VeloceError, VeloceResult};
 use crate::naming::{part_path_for, resolve_conflict_path, resolve_filename};
+use crate::network::proxy::ProxyClient;
 use crate::types::{SegmentProgressView, SegmentRecord, SegmentState, TaskRecord, TaskStatus};
 use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderValue, RANGE, RETRY_AFTER};
@@ -358,7 +359,7 @@ impl SegmentPool {
 }
 
 pub struct HttpDownloadContext {
-    pub client: reqwest::Client,
+    pub client: ProxyClient,
     pub db: Arc<Database>,
     pub global_limiter: Arc<RateLimiter>,
     pub metrics: Arc<LiveTaskMetrics>,
@@ -431,9 +432,12 @@ async fn run_http_candidate(
     task.updated_at = chrono::Utc::now().timestamp_millis();
     ctx.db.update_task(&task)?;
 
+    // Resolve the proxy again right before probing so a system proxy toggle made
+    // after the task was queued takes effect immediately.
+    let probe_client = ctx.client.current();
     let probe = tokio::select! {
         _ = ctx.cancel.cancelled() => return pause_and_return(task, &ctx.db),
-        res = probe_http_raw(&ctx.client, target_url, &headers) => res?,
+        res = probe_http_raw(&probe_client, target_url, &headers) => res?,
     };
 
     // Detect if remote resource changed since previous checkpoint
@@ -813,7 +817,7 @@ async fn run_segmented_download(
 
 #[allow(clippy::too_many_arguments)]
 async fn download_segment_with_retries(
-    client: &reqwest::Client,
+    client: &ProxyClient,
     url: &str,
     base_headers: &HeaderMap,
     file: &Arc<File>,

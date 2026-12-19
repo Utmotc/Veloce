@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 4192, open: false } });
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL ?? 'msedge', headless: true });
+const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 try {
   const out = path.resolve('docs/screenshots');
@@ -25,7 +26,7 @@ try {
   };
 
   await page.goto(server.resolvedUrls.local[0]);
-  await page.getByText('v 0.9.3', { exact: true }).waitFor();
+  await page.getByText('v ' + version, { exact: true }).waitFor();
 
   // 1. Light mode main window
   await shot('main-light');

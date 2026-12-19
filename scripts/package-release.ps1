@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$')]
-    [string]$Version = "0.9.3",
+    [string]$Version = "0.10.0",
     [string]$TargetDir = "$env:LOCALAPPDATA\veloce-target\release"
 )
 
@@ -13,6 +13,13 @@ $SumsPath = Join-Path $OutDir "SHA256SUMS.txt"
 
 $DesktopExe = Join-Path $TargetDir "veloce-desktop.exe"
 $CliExe = Join-Path $TargetDir "veloce-cli.exe"
+
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+# dist-release is build output: drop previous top-level artifacts so SHA256SUMS.txt,
+# latest.json and the release upload only describe this version.
+Get-ChildItem -LiteralPath $OutDir -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^Veloce[-_].*\.(exe|zip|minisig)$' } |
+    Remove-Item -Force
 
 if (-not (Test-Path $DesktopExe)) {
     throw "Missing release binary: $DesktopExe"
@@ -50,6 +57,11 @@ Get-ChildItem -Path $OutDir -File | Where-Object { $_.Extension -in @(".zip", ".
     $Sums += "$hash  $($_.Name)"
 }
 Set-Content -Path $SumsPath -Value ($Sums -join "`n") -Encoding UTF8
+
+& python (Join-Path $Root "scripts\generate-latest-json.py") --version $Version --dist-dir $OutDir
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to generate latest.json"
+}
 
 Write-Output "Portable package ready: $ZipPath"
 Write-Output "Checksums ready: $SumsPath"

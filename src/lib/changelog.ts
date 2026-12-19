@@ -7,9 +7,20 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
-    version: '0.9.3',
+    version: '0.10.0',
     date: '2026-12-19',
     tag: '当前版本',
+    highlights: [
+      '修复「自动跟随系统代理」不随代理软件开关切换的问题：现在每次请求、重试与更新检查都会实时读取系统代理状态，开代理自动走代理，关代理立即回退本机网络直连，无需重启或手动改为直连',
+      '默认更新源改为随 Release 发布的静态清单 `latest.json`，通过内置 GitHub 镜像并发拉取并自动回退直链，不再调用 `api.github.com`，彻底避开 60 次/小时的 API 限流，国内直连也能检查更新',
+      '`latest.json` 同时记录安装版与便携版资产，自动匹配当前运行模式对应的安装包及其 SHA-256；更新下载逐节点设置请求超时，镜像节点排序优化并继续支持 SHA-256 / Minisign 校验',
+      '下载客户端在代理状态变化时自动重建连接池，旧代理连接不会继续拖累下载；设置页同步更新代理与更新机制说明',
+    ],
+  },
+  {
+    version: '0.9.3',
+    date: '2026-12-19',
+    tag: '历史版本',
     highlights: [
       '修复浏览器接管下载面板在请求超时或连接断开后报错 `Pending handoff not found or expired` 且无法关闭的严重 Bug',
       '关闭下载面板 / 按 `Esc` / `Alt+F4` 现已无条件关闭窗口，即使请求已过期也不会再卡死',
