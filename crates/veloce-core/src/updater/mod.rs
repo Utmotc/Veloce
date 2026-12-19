@@ -1,0 +1,325 @@
+use crate::error::{VeloceError, VeloceResult};
+use crate::network::mirror::candidate_urls_for_download;
+use crate::types::{
+    GithubMirrorConfig, MirrorBenchmarkResult, UpdateCheckResult, UpdateManifest, UpdaterConfig,
+};
+use futures_util::StreamExt;
+use minisign_verify::{PublicKey, Signature};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<String>,
+}
+
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let (core, pre) = match trimmed.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_ascii_lowercase())),
+        None => (trimmed, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some(ParsedVersion {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+/// Compare semantic versions including optional pre-release tags (`-beta.1`, `-rc.2`).
+pub fn is_newer_version(current: &str, candidate: &str) -> bool {
+    let (Some(cur), Some(cand)) = (parse_version(current), parse_version(candidate)) else {
+        return false;
+    };
+    let cur_core = (cur.major, cur.minor, cur.patch);
+    let cand_core = (cand.major, cand.minor, cand.patch);
+    if cand_core != cur_core {
+        return cand_core > cur_core;
+    }
+    match (cur.pre.as_deref(), cand.pre.as_deref()) {
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (Some(a), Some(b)) => compare_prerelease(a, b) == std::cmp::Ordering::Less,
+        (None, None) => false,
+    }
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let pa: Vec<&str> = a.split('.').collect();
+    let pb: Vec<&str> = b.split('.').collect();
+    for (xa, xb) in pa.iter().zip(pb.iter()) {
+        match (xa.parse::<u64>(), xb.parse::<u64>()) {
+            (Ok(na), Ok(nb)) if na != nb => return na.cmp(&nb),
+            _ if xa != xb => return xa.cmp(xb),
+            _ => {}
+        }
+    }
+    pa.len().cmp(&pb.len())
+}
+
+/// Verify detached Minisign signature against downloaded update payload bytes.
+pub fn verify_minisign_signature(
+    pubkey_str: &str,
+    signature_str: &str,
+    data: &[u8],
+) -> VeloceResult<()> {
+    let pk = PublicKey::decode(pubkey_str.trim())
+        .map_err(|e| VeloceError::IntegrityFailed(format!("Minisign 公钥格式无效: {e}")))?;
+    let sig = Signature::decode(signature_str.trim())
+        .map_err(|e| VeloceError::IntegrityFailed(format!("Minisign 签名格式无效: {e}")))?;
+    pk.verify(data, &sig, false)
+        .map_err(|e| VeloceError::IntegrityFailed(format!("Minisign 签名校验未通过: {e}")))?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+/// Check for updates from either a custom Veloce manifest JSON or a GitHub Releases API endpoint.
+pub async fn check_for_updates(
+    client: &reqwest::Client,
+    current_version: &str,
+    cfg: &UpdaterConfig,
+) -> VeloceResult<UpdateCheckResult> {
+    let channel = if cfg.channel.eq_ignore_ascii_case("beta") {
+        "beta".to_string()
+    } else {
+        "stable".to_string()
+    };
+
+    if cfg.manifest_url.trim().is_empty() {
+        return Err(VeloceError::InvalidInput(
+            "尚未配置更新清单地址（支持 Veloce manifest JSON 或 GitHub Releases API URL）".into(),
+        ));
+    }
+
+    let url = cfg.manifest_url.trim();
+    let resp = client
+        .get(url)
+        .header("User-Agent", format!("Veloce/{current_version}"))
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(VeloceError::HttpStatus {
+            status: resp.status().as_u16(),
+            message: format!("请求更新源失败 ({url})"),
+        });
+    }
+    let body = resp.text().await?;
+
+    if let Ok(manifest) = serde_json::from_str::<UpdateManifest>(&body) {
+        if channel == "stable" && manifest.channel.eq_ignore_ascii_case("beta") {
+            return Ok(UpdateCheckResult {
+                current_version: current_version.to_string(),
+                latest_version: Some(manifest.version),
+                has_update: false,
+                channel,
+                notes: "当前稳定通道忽略 beta 测试版本".to_string(),
+                download_url: None,
+                sha256: None,
+                minisig: None,
+            });
+        }
+        let has_update = is_newer_version(current_version, &manifest.version);
+        return Ok(UpdateCheckResult {
+            current_version: current_version.to_string(),
+            latest_version: Some(manifest.version),
+            has_update,
+            channel,
+            notes: manifest.notes,
+            download_url: Some(manifest.download_url),
+            sha256: manifest.sha256,
+            minisig: manifest.minisig,
+        });
+    }
+
+    // Fallback: GitHub Releases API (single object or array of releases)
+    let releases: Vec<GithubRelease> = if let Ok(list) = serde_json::from_str(&body) {
+        list
+    } else {
+        vec![serde_json::from_str(&body)
+            .map_err(|e| VeloceError::InvalidInput(format!("无法解析更新清单 JSON: {e}")))?]
+    };
+
+    let selected = releases
+        .into_iter()
+        .find(|r| channel == "beta" || !r.prerelease);
+
+    let Some(rel) = selected else {
+        return Ok(UpdateCheckResult {
+            current_version: current_version.to_string(),
+            latest_version: None,
+            has_update: false,
+            channel,
+            notes: "未找到符合当前通道的发布版本".to_string(),
+            download_url: None,
+            sha256: None,
+            minisig: None,
+        });
+    };
+
+    let picked_asset = rel
+        .assets
+        .iter()
+        .find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.ends_with(".exe") || l.ends_with(".zip")
+        })
+        .or_else(|| rel.assets.first());
+
+    let latest = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
+    let has_update = is_newer_version(current_version, &latest);
+
+    Ok(UpdateCheckResult {
+        current_version: current_version.to_string(),
+        latest_version: Some(latest),
+        has_update,
+        channel,
+        notes: rel.body,
+        download_url: picked_asset.map(|a| a.browser_download_url.clone()),
+        sha256: None,
+        minisig: None,
+    })
+}
+
+/// Download an update package (using GitHub mirror fallback), verify SHA-256 and optional
+/// Minisign signature, and persist it under `data_dir/updates/`.
+pub async fn download_and_verify_update(
+    client: &reqwest::Client,
+    data_dir: &Path,
+    check: &UpdateCheckResult,
+    cfg: &UpdaterConfig,
+    mirror_cfg: &GithubMirrorConfig,
+    mirror_benches: &[MirrorBenchmarkResult],
+) -> VeloceResult<String> {
+    let dl_url = check
+        .download_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| VeloceError::InvalidInput("更新信息中缺少下载地址".into()))?;
+
+    let updates_dir = data_dir.join("updates");
+    std::fs::create_dir_all(&updates_dir)?;
+    let ver = check.latest_version.as_deref().unwrap_or("latest");
+    let ext = if dl_url.to_ascii_lowercase().ends_with(".zip") {
+        "zip"
+    } else {
+        "exe"
+    };
+    let out_path = updates_dir.join(format!("Veloce-{ver}-update.{ext}"));
+    let tmp_path = out_path.with_extension(format!("{ext}.tmp"));
+
+    let candidates = candidate_urls_for_download(dl_url, mirror_cfg, mirror_benches);
+    let mut last_err = String::new();
+    let mut bytes_downloaded = false;
+
+    for url in candidates {
+        let resp = match client
+            .get(&url)
+            .header("User-Agent", "Veloce-Updater/0.1")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = format!("HTTP {}", r.status());
+                continue;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+
+        let mut file = std::fs::File::create(&tmp_path)?;
+        let mut stream = resp.bytes_stream();
+        let mut err_opt = None;
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(b) => {
+                    if let Err(e) = file.write_all(&b) {
+                        err_opt = Some(e.to_string());
+                        break;
+                    }
+                }
+                Err(e) => {
+                    err_opt = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let _ = file.flush();
+        drop(file);
+
+        if let Some(e) = err_opt {
+            last_err = e;
+            let _ = std::fs::remove_file(&tmp_path);
+            continue;
+        }
+        bytes_downloaded = true;
+        break;
+    }
+
+    if !bytes_downloaded {
+        return Err(VeloceError::Network(format!("下载更新包失败: {last_err}")));
+    }
+
+    let data = std::fs::read(&tmp_path)?;
+    if let Some(expected_sha) = check.sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let actual_sha = hex::encode(Sha256::digest(&data));
+        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(VeloceError::IntegrityFailed(format!(
+                "更新包 SHA-256 校验失败: 期望 {expected_sha}，实际 {actual_sha}"
+            )));
+        }
+    }
+
+    let pubkey = cfg.public_key.trim();
+    if !pubkey.is_empty() {
+        let sig = check
+            .minisig
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                let _ = std::fs::remove_file(&tmp_path);
+                VeloceError::IntegrityFailed("已配置 Minisign 公钥，但更新清单缺少签名字段".into())
+            })?;
+        if let Err(e) = verify_minisign_signature(pubkey, sig, &data) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    }
+
+    if out_path.exists() {
+        let _ = std::fs::remove_file(&out_path);
+    }
+    std::fs::rename(&tmp_path, &out_path)?;
+    Ok(out_path.to_string_lossy().to_string())
+}

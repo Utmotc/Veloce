@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Veloce Connect",
+  "version": "0.1.0",
+  "description": "将浏览器下载与嗅探到的网页媒体高速接管至 Veloce 桌面端，支持一键归还浏览器并自动冷却 5 分钟。",
+  "icons": {
+    "32": "icons/icon32.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Veloce Connect"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "permissions": [
+    "downloads",
+    "webRequest",
+    "cookies",
+    "contextMenus",
+    "storage",
+    "tabs",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ]
+}

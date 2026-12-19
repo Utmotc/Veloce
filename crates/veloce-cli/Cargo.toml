@@ -1,0 +1,16 @@
+[package]
+name = "veloce-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+veloce-core = { path = "../veloce-core" }
+tokio.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

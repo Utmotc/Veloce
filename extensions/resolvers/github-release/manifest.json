@@ -1,0 +1,16 @@
+{
+  "id": "veloce.github-release",
+  "name": "GitHub Release 资源解析器",
+  "version": "1.0.0",
+  "description": "粘贴 GitHub 仓库或 Releases 链接，自动列出最新版本的所有安装包资产与源码包（可选读取保险箱中 siteKey=github 的 Token）。",
+  "entry": "index.js",
+  "urlPatterns": [
+    "https://github.com/*/*"
+  ],
+  "textPatterns": [],
+  "permissions": {
+    "hosts": ["api.github.com", "github.com"],
+    "vault": ["github"],
+    "storage": false
+  }
+}

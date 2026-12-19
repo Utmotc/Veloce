@@ -1,0 +1,16 @@
+{
+  "id": "veloce.share-demo",
+  "name": "分享文本与提取码示例",
+  "version": "1.0.0",
+  "description": "演示 textPatterns 匹配中文分享口令、自动提取 4~8 位提取码以及扩展隔离存储（veloce.storage）。",
+  "entry": "index.js",
+  "urlPatterns": [],
+  "textPatterns": [
+    "*veloce-demo-share*"
+  ],
+  "permissions": {
+    "hosts": [],
+    "vault": [],
+    "storage": true
+  }
+}

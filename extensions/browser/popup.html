@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Veloce Connect</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <div class="logo">V</div>
+        <span>Veloce Connect</span>
+      </div>
+      <div id="statusBadge" class="badge offline">检测中…</div>
+    </header>
+
+    <div id="cooldownBanner" class="cooldown-banner hidden">
+      <div>
+        <div id="cooldownText" class="cooldown-title"></div>
+        <div class="cooldown-sub">此前已归还给浏览器下载</div>
+      </div>
+      <button id="clearCooldownBtn" class="btn-mini">立即恢复捕获</button>
+    </div>
+
+    <nav class="tabs">
+      <button data-tab="tasks" class="tab active">实时任务</button>
+      <button data-tab="sniffer" class="tab">页面嗅探 <span id="sniffCount"></span></button>
+      <button data-tab="settings" class="tab">连接与规则</button>
+    </nav>
+
+    <main id="tabTasks" class="panel"></main>
+
+    <main id="tabSniffer" class="panel hidden">
+      <div id="catBar" class="cat-bar"></div>
+      <div id="sniffList" class="list"></div>
+    </main>
+
+    <main id="tabSettings" class="panel hidden">
+      <div class="field">
+        <label for="tokenInput">API Token（从 Veloce 设置 → 接口与自动化复制）</label>
+        <input id="tokenInput" type="password" placeholder="粘贴 64 位 API Token" />
+      </div>
+      <div class="row">
+        <div class="field flex1">
+          <label for="portInput">起始端口</label>
+          <input id="portInput" type="number" value="17890" />
+        </div>
+        <div class="field flex1">
+          <label for="minSizeInput">最小接管 (MB)</label>
+          <input id="minSizeInput" type="number" min="0" step="1" value="0" />
+        </div>
+      </div>
+      <label class="toggle"><input id="chkEnabled" type="checkbox" /> 启用 Veloce Connect 总开关</label>
+      <label class="toggle"><input id="chkIntercept" type="checkbox" /> 自动接管浏览器下载（按住 Alt 点击临时放行）</label>
+      <label class="toggle"><input id="chkCookies" type="checkbox" /> 转发站点 Cookie（支持登录态下载）</label>
+
+      <div class="field">
+        <label for="rulesInput">站点规则（每行一条：<code>动作 域名Glob</code>，例如 <code>skip *.github.com</code>）</label>
+        <textarea id="rulesInput" rows="3" placeholder="skip *.example.com&#10;intercept *.releases.example.org"></textarea>
+      </div>
+      <button id="saveCfgBtn" class="btn-primary">保存设置</button>
+      <div id="saveTip" class="save-tip"></div>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

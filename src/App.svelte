@@ -1,0 +1,854 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { flip } from 'svelte/animate';
+  import { fade, fly } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
+  import { Toaster, toast as sonner } from 'svelte-sonner';
+  import { Popover, Tooltip as BitsTooltip } from 'bits-ui';
+  import { api, createDefaultPreferences } from './lib/api';
+  import { detectFileKind, formatSpeed } from './lib/format';
+  import './lib/appearance.svelte';
+  import type {
+    AppInfo,
+    CategoryFilter,
+    ClipboardDetectedPayload,
+    DiskSpaceInfo,
+    GlobalSnapshot,
+    NavFilter,
+    PendingHandoffPayload,
+    Preferences,
+    ShutdownCountdownPayload,
+    TaskView,
+  } from './lib/types';
+  import Titlebar from './lib/components/Titlebar.svelte';
+  import Sidebar from './lib/components/Sidebar.svelte';
+  import TaskCard from './lib/components/TaskCard.svelte';
+  import NewTaskModal from './lib/components/NewTaskModal.svelte';
+  import TaskDetailDrawer from './lib/components/TaskDetailDrawer.svelte';
+  import SettingsModal from './lib/components/SettingsModal.svelte';
+  import HandoffModal from './lib/components/HandoffModal.svelte';
+  import ExtensionsView from './lib/components/ExtensionsView.svelte';
+  import { Button, Badge, SpeedNumber, Separator } from './lib/components/ui';
+  import { springPop } from './lib/motion';
+  import {
+    ArrowDownToLine,
+    Plus,
+    Pause,
+    Play,
+    Sparkles,
+    AlertTriangle,
+    Power,
+    Clipboard,
+    X,
+    Check,
+    ArrowDown,
+  } from 'lucide-svelte';
+
+  type SettingsTab = 'general' | 'appearance' | 'network' | 'rules' | 'advanced';
+
+  let appInfo = $state<AppInfo | null>(null);
+  let prefs = $state<Preferences>(createDefaultPreferences());
+  let diskSpace = $state<DiskSpaceInfo | null>(null);
+  let extensionCount = $state(0);
+  let snapshot = $state<GlobalSnapshot>({
+    tasks: [],
+    totalDownloadBps: 0,
+    speedHistoryBps: Array(60).fill(0),
+    activeCount: 0,
+    queuedCount: 0,
+    completedCount: 0,
+    failedCount: 0,
+    pausedCount: 0,
+    effectiveGlobalLimitBps: 0,
+    activeScheduleName: null,
+  });
+
+  let shutdownArmed = $state(false);
+  let shutdownCountdown = $state<ShutdownCountdownPayload>({ active: false, remainingSeconds: 0 });
+  let clipboardPrompt = $state<ClipboardDetectedPayload | null>(null);
+  let modalInitialUrl = $state<string | null>(null);
+  let pendingHandoffs = $state<PendingHandoffPayload[]>([]);
+
+  let activeView = $state<'downloads' | 'extensions'>('downloads');
+  let activeFilter = $state<NavFilter>('all');
+  let activeCategory = $state<CategoryFilter>('all');
+  let searchQuery = $state('');
+  let selectedTaskId = $state<string | null>(null);
+  let showNewModal = $state(false);
+  let showSettings = $state(false);
+  let settingsInitialTab = $state<SettingsTab>('general');
+  let speedPopoverOpen = $state(false);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+
+  const resolvedTheme = $derived<'light' | 'dark'>(
+    prefs.theme === 'dark' ? 'dark' : 'light'
+  );
+
+  function notify(msg: string, isError = false) {
+    if (isError) {
+      sonner.error(msg);
+    } else {
+      sonner.success(msg);
+    }
+  }
+
+  function applyTheme(p: Preferences) {
+    const root = document.documentElement;
+    root.setAttribute('data-accent', p.accentColor || 'zinc');
+    if (p.theme === 'light') {
+      root.classList.remove('dark');
+    } else if (p.theme === 'system') {
+      const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      root.classList.toggle('dark', dark);
+    } else {
+      root.classList.add('dark');
+    }
+  }
+
+  $effect(() => {
+    applyTheme(prefs);
+  });
+
+  async function refreshDiskSpace(dir?: string) {
+    diskSpace = await api.getDiskSpace(dir ?? prefs.defaultDownloadDir);
+  }
+
+  async function refreshExtensionCount() {
+    try {
+      const list = await api.listExtensions();
+      extensionCount = list.length;
+    } catch {
+      extensionCount = 0;
+    }
+  }
+
+  let lastCompletedCount = -1;
+  $effect(() => {
+    const cur = snapshot.completedCount;
+    if (lastCompletedCount !== -1 && cur !== lastCompletedCount) {
+      refreshDiskSpace();
+    }
+    lastCompletedCount = cur;
+  });
+
+  onMount(() => {
+    let unlistenSnap: (() => void) | null = null;
+    let unlistenShutdown: (() => void) | null = null;
+    let unlistenClipboard: (() => void) | null = null;
+    let unlistenHandoff: (() => void) | null = null;
+    let unlistenExternalOpen: (() => void) | null = null;
+
+    (async () => {
+      try {
+        const [info, loadedPrefs, snap, powerState, pendingClip, handoffs, pendingOpen] =
+          await Promise.all([
+            api.getAppInfo(),
+            api.getPreferences(),
+            api.getSnapshot(),
+            api.getPowerState(),
+            api.takePendingClipboardUrl(),
+            api.listPendingHandoffs(),
+            api.takePendingExternalOpen(),
+          ]);
+        appInfo = info;
+        prefs = loadedPrefs;
+        snapshot = snap;
+        shutdownArmed = powerState.shutdownArmed;
+        shutdownCountdown = {
+          active: powerState.shutdownCountdownActive,
+          remainingSeconds: powerState.shutdownRemainingSeconds,
+        };
+        if (pendingClip) clipboardPrompt = pendingClip;
+        if (handoffs.length > 0) pendingHandoffs = handoffs;
+        if (pendingOpen) {
+          modalInitialUrl = pendingOpen;
+          showNewModal = true;
+        }
+        await Promise.all([refreshDiskSpace(loadedPrefs.defaultDownloadDir), refreshExtensionCount()]);
+      } catch (err) {
+        notify(`初始化失败：${err}`, true);
+      }
+
+      unlistenSnap = await api.listenSnapshot((snap) => {
+        snapshot = snap;
+      });
+      unlistenShutdown = await api.listenShutdownCountdown((payload) => {
+        shutdownCountdown = payload;
+        if (payload.active) shutdownArmed = false;
+      });
+      unlistenClipboard = await api.listenClipboardDetected((payload) => {
+        clipboardPrompt = payload;
+      });
+      unlistenHandoff = await api.listenExtensionHandoff((payload) => {
+        if (!pendingHandoffs.some((p) => p.handoffId === payload.handoffId)) {
+          pendingHandoffs = [...pendingHandoffs, payload];
+        }
+      });
+      unlistenExternalOpen = await api.listenExternalOpen((target) => {
+        modalInitialUrl = target;
+        showNewModal = true;
+      });
+    })();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        modalInitialUrl = null;
+        showNewModal = true;
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputEl?.focus();
+      } else if (e.key === 'Escape') {
+        if (showNewModal) showNewModal = false;
+        else if (showSettings) showSettings = false;
+        else if (selectedTaskId) selectedTaskId = null;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (unlistenSnap) unlistenSnap();
+      if (unlistenShutdown) unlistenShutdown();
+      if (unlistenClipboard) unlistenClipboard();
+      if (unlistenHandoff) unlistenHandoff();
+      if (unlistenExternalOpen) unlistenExternalOpen();
+    };
+  });
+
+  function matchesCategory(t: TaskView, cat: CategoryFilter): boolean {
+    if (cat === 'all') return true;
+    const kind = detectFileKind(t.filename);
+    switch (cat) {
+      case 'video':
+        return kind === 'video' || t.protocol === 'hls' || t.protocol === 'dash';
+      case 'audio_image':
+        return kind === 'audio' || kind === 'image';
+      case 'archive':
+        return kind === 'archive';
+      case 'doc_app':
+        return kind === 'doc' || kind === 'app' || kind === 'code';
+      case 'bt':
+        return t.protocol === 'bt';
+      default:
+        return true;
+    }
+  }
+
+  const categoryLabels: Record<CategoryFilter, string> = {
+    all: '全部',
+    video: '视频媒体',
+    audio_image: '音频图片',
+    archive: '压缩镜像',
+    doc_app: '文档程序',
+    bt: 'BT 种子',
+  };
+
+  const categoryScopedTasks = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return snapshot.tasks.filter((t) => {
+      if (!matchesCategory(t, activeCategory)) return false;
+      if (!q) return true;
+      return (
+        t.filename.toLowerCase().includes(q) ||
+        t.url.toLowerCase().includes(q) ||
+        t.saveDir.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  const filteredTasks = $derived.by(() => {
+    return categoryScopedTasks.filter((t) => {
+      if (activeFilter === 'active') {
+        return ['running', 'probing', 'queued', 'merging'].includes(t.status);
+      }
+      if (activeFilter === 'completed') {
+        return t.status === 'completed';
+      }
+      if (activeFilter === 'stopped') {
+        return ['paused', 'failed'].includes(t.status);
+      }
+      return true;
+    });
+  });
+
+  const failedTasks = $derived(filteredTasks.filter((t) => t.status === 'failed'));
+  const downloadingTasks = $derived(
+    filteredTasks.filter((t) =>
+      ['running', 'probing', 'merging', 'queued'].includes(t.status)
+    )
+  );
+  const allCompletedFiltered = $derived(
+    filteredTasks.filter((t) => t.status === 'completed')
+  );
+  const pausedTasks = $derived(
+    filteredTasks.filter((t) => t.status === 'paused')
+  );
+
+  // In 'all' view, show top 2 recent completions under "已完成" and paused + older history under "已暂停 / 下载历史"
+  const recentCompletedTasks = $derived(
+    activeFilter === 'all' ? allCompletedFiltered.slice(0, 2) : allCompletedFiltered
+  );
+  const historyTasks = $derived(
+    activeFilter === 'all'
+      ? [...pausedTasks, ...allCompletedFiltered.slice(2)]
+      : pausedTasks
+  );
+
+  const selectedTask = $derived<TaskView | null>(
+    selectedTaskId ? snapshot.tasks.find((t) => t.id === selectedTaskId) ?? null : null
+  );
+
+  const limitPresets = [
+    { label: '不限速', bps: 0 },
+    { label: '1 MB/s', bps: 1 * 1024 * 1024 },
+    { label: '5 MB/s', bps: 5 * 1024 * 1024 },
+    { label: '10 MB/s', bps: 10 * 1024 * 1024 },
+    { label: '25 MB/s', bps: 25 * 1024 * 1024 },
+  ];
+
+  async function handleQuickLimit(bps: number) {
+    try {
+      const updated = await api.updatePreferences({ ...prefs, globalSpeedLimitBps: bps });
+      prefs = updated;
+      speedPopoverOpen = false;
+      notify(bps > 0 ? '已更新全局限速' : '已取消全局限速');
+    } catch (err) {
+      notify(`设置限速失败：${err}`, true);
+    }
+  }
+
+  async function handleToggleTheme() {
+    const nextTheme = prefs.theme === 'dark' ? 'light' : 'dark';
+    try {
+      prefs = await api.updatePreferences({ ...prefs, theme: nextTheme });
+    } catch (err) {
+      notify(`切换主题失败：${err}`, true);
+    }
+  }
+
+  async function handleDelete(task: TaskView, deleteFiles = false) {
+    try {
+      await api.deleteTask(task.id, deleteFiles);
+      if (selectedTaskId === task.id) selectedTaskId = null;
+      notify(deleteFiles ? '已删除任务并将文件移入回收站' : '已移除任务记录');
+    } catch (err) {
+      notify(`删除失败：${err}`, true);
+    }
+  }
+
+  async function handleReveal(task: TaskView) {
+    try {
+      await api.revealInFolder(task.saveDir, task.status === 'completed' ? task.filename : null);
+    } catch (err) {
+      notify(`打开目录失败：${err}`, true);
+    }
+  }
+
+  async function handleToggleShutdownArmed() {
+    try {
+      const next = !shutdownArmed;
+      const state = await api.setShutdownAfterComplete(next);
+      shutdownArmed = state.shutdownArmed;
+      notify(next ? '已开启：全部下载完成后将倒计时 60 秒关机' : '已取消完成后自动关机');
+    } catch (err) {
+      notify(`设置失败：${err}`, true);
+    }
+  }
+
+  async function handleCancelShutdown() {
+    try {
+      const state = await api.cancelShutdown();
+      shutdownArmed = state.shutdownArmed;
+      shutdownCountdown = { active: false, remainingSeconds: 0 };
+      notify('已取消系统关机');
+    } catch (err) {
+      notify(`取消关机失败：${err}`, true);
+    }
+  }
+
+  function openNewTaskWithUrl(url: string | null) {
+    modalInitialUrl = url;
+    clipboardPrompt = null;
+    showNewModal = true;
+  }
+
+  function openSettingsTab(tab: SettingsTab = 'general') {
+    settingsInitialTab = tab;
+    showSettings = true;
+  }
+
+  async function handleOpenFile(task: TaskView) {
+    try {
+      await api.openTaskFile(task.saveDir, task.filename);
+    } catch (err) {
+      notify(`打开文件失败：${err}`, true);
+    }
+  }
+</script>
+
+<BitsTooltip.Provider delayDuration={250}>
+  <div class="h-screen w-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <!-- Left Navigation Sidebar (spans full window height top-to-bottom) -->
+    <Sidebar
+      {activeView}
+      {activeFilter}
+      {activeCategory}
+      {searchQuery}
+      {snapshot}
+      {appInfo}
+      {prefs}
+      {diskSpace}
+      {extensionCount}
+      {shutdownArmed}
+      onViewChange={(v) => {
+        activeView = v;
+        if (v === 'extensions') selectedTaskId = null;
+      }}
+      onFilterChange={(f) => (activeFilter = f)}
+      onCategoryChange={(c) => (activeCategory = c)}
+      onSearchChange={(q) => (searchQuery = q)}
+      onOpenSettings={openSettingsTab}
+      onToggleTheme={handleToggleTheme}
+      onToggleShutdownArmed={handleToggleShutdownArmed}
+      bind:searchInputEl
+    />
+
+    <!-- Right Main Workspace + Optional Detail Drawer -->
+    <div class="flex-1 flex min-w-0 min-h-0 relative overflow-hidden">
+      {#if activeView === 'extensions'}
+        <ExtensionsView
+          onNotify={notify}
+          onCountChange={(count) => (extensionCount = count)}
+        />
+      {:else}
+        <div class="flex-1 flex flex-col min-w-0 h-full">
+          <!-- Open Airy Workspace Header (traffic lights inline on the title row, action pills + live total speed below) -->
+          <div
+            data-tauri-drag-region
+            class="shrink-0 px-8 pt-8 pb-5 bg-[var(--bg-canvas)] space-y-4"
+          >
+            <!-- Row 1: Bold Title + Subtitle on Left, 3-Color Window Controls Inline on Right -->
+            <div data-tauri-drag-region class="flex items-start justify-between gap-4">
+              <div class="min-w-0" data-tauri-drag-region>
+                <div class="flex items-center gap-2.5">
+                  <h1 class="text-[23px] font-bold tracking-[-0.025em] text-[var(--text-primary)] leading-tight">
+                    下载管理器
+                  </h1>
+                  {#if activeCategory !== 'all'}
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onclick={() => (activeCategory = 'all')}
+                      class="h-6 px-2.5 text-[11px]"
+                      title="点击清除分类筛选"
+                    >
+                      <span>{categoryLabels[activeCategory]}</span>
+                      <X size={11} />
+                    </Button>
+                  {/if}
+                </div>
+                <p class="mt-1 text-[12.5px] text-[var(--text-muted)] tracking-[0.01em]">
+                  高效 · 简洁 · 专注下载
+                </p>
+              </div>
+
+              <div class="pt-1.5">
+                <Titlebar />
+              </div>
+            </div>
+
+            <!-- Row 2: Action Pill Buttons on Left + Total Live Download Speed Pill on Far Right -->
+            <div class="flex items-center justify-between gap-4">
+              <div class="flex items-center gap-2.5">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onclick={() => openNewTaskWithUrl(null)}
+                >
+                  <Plus size={13.5} strokeWidth={2.2} />
+                  <span>添加 URL</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={snapshot.activeCount + snapshot.queuedCount === 0}
+                  onclick={() => api.pauseAll()}
+                >
+                  <Pause size={11.5} fill="currentColor" />
+                  <span>全部暂停</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={snapshot.pausedCount === 0}
+                  onclick={() => api.resumeAll()}
+                >
+                  <Play size={11.5} fill="currentColor" />
+                  <span>全部恢复</span>
+                </Button>
+              </div>
+
+              <!-- Live Total Download Bandwidth Pill (click to quick-set global limit) -->
+              <Popover.Root bind:open={speedPopoverOpen}>
+                <Popover.Trigger
+                  class="h-[34px] px-3.5 rounded-full bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition-all cursor-pointer inline-flex items-center gap-2 tabular-nums shrink-0"
+                  title="当前全部下载任务总占用网速（点击快速调整全局限速）"
+                >
+                  <span
+                    class="w-2 h-2 rounded-full shrink-0 {snapshot.totalDownloadBps > 0
+                      ? 'bg-[#22c55e] shadow-[0_0_6px_rgba(34,197,94,0.6)]'
+                      : 'bg-[var(--text-muted)]/50'}"
+                  ></span>
+                  <span class="text-[12px] text-[var(--text-secondary)]">总速度</span>
+                  <span class="inline-flex items-center gap-0.5 text-[13px] font-bold text-[var(--text-primary)]">
+                    <ArrowDown size={12} strokeWidth={2.4} class={snapshot.totalDownloadBps > 0 ? 'text-[#22c55e]' : 'text-[var(--text-muted)]'} />
+                    <SpeedNumber bps={snapshot.totalDownloadBps} mode="speed" />
+                  </span>
+                  {#if snapshot.effectiveGlobalLimitBps > 0}
+                    <Badge variant="warning" size="xs" class="h-[18px] px-1.5 text-[10px]">
+                      限 {formatSpeed(snapshot.effectiveGlobalLimitBps)}
+                    </Badge>
+                  {/if}
+                </Popover.Trigger>
+
+                <Popover.Portal>
+                  <Popover.Content
+                    sideOffset={8}
+                    align="end"
+                    class="bits-popover-content z-[70] w-52 p-2 rounded-2xl bg-[var(--bg-elevated)] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_18px_44px_-10px_rgba(15,23,42,0.2)] space-y-1 outline-none"
+                  >
+                    <div class="px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">全局下载限速</div>
+                    <Separator class="my-1" />
+                    {#each limitPresets as preset (preset.bps)}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onclick={() => handleQuickLimit(preset.bps)}
+                        class="w-full h-9.5 rounded-[10px] justify-between px-3 text-[12.5px] font-normal {prefs.globalSpeedLimitBps === preset.bps
+                          ? 'bg-[var(--bg-nav-active)] text-[var(--accent)] font-semibold'
+                          : ''}"
+                      >
+                        <span>{preset.label}</span>
+                        {#if prefs.globalSpeedLimitBps === preset.bps}
+                          <Check size={13.5} strokeWidth={2.5} class="text-[var(--accent)]" />
+                        {/if}
+                      </Button>
+                    {/each}
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
+            </div>
+          </div>
+
+        <!-- Scrollable Task Stream with FLIP smooth reordering -->
+        <main class="flex-1 overflow-y-auto veloce-scroll px-8 pt-1 pb-6">
+          {#if filteredTasks.length === 0}
+            <div
+              in:fade={{ duration: 160 }}
+              class="pt-16 pb-12 flex flex-col items-center justify-center text-center max-w-sm mx-auto"
+            >
+              <div
+                class="w-12 h-12 rounded-2xl flex items-center justify-center bg-[var(--bg-pill)] text-[var(--text-primary)] mb-4"
+              >
+                {#if searchQuery || activeCategory !== 'all'}
+                  <Sparkles size={20} />
+                {:else}
+                  <ArrowDownToLine size={20} />
+                {/if}
+              </div>
+              <h2 class="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                {searchQuery || activeCategory !== 'all' ? '没有匹配的任务' : '暂无下载任务'}
+              </h2>
+              <p class="mt-1.5 text-[12.5px] text-[var(--text-muted)] leading-relaxed">
+                {searchQuery || activeCategory !== 'all'
+                  ? '尝试清除搜索词或切换回「全部任务」视图。'
+                  : '支持 HTTP 多线程、HLS/DASH 流媒体、BitTorrent 磁力与 JS 扩展解析，按 Ctrl+N 快速添加。'}
+              </p>
+              {#if !searchQuery && activeCategory === 'all'}
+                <Button
+                  variant="primary"
+                  size="default"
+                  onclick={() => openNewTaskWithUrl(null)}
+                  class="mt-5"
+                >
+                  <Plus size={14} strokeWidth={2.2} />
+                  <span>添加下载任务</span>
+                </Button>
+              {/if}
+            </div>
+          {:else}
+            <div class="space-y-5 pb-4">
+              <!-- Pinned Failed Group -->
+              {#if failedTasks.length > 0}
+                <section>
+                  <div class="flex items-center gap-2 mb-2.5 text-[13.5px] font-bold text-[var(--danger)]">
+                    <AlertTriangle size={14} />
+                    <span>需要处理（{failedTasks.length}）</span>
+                  </div>
+                  <div class="flex flex-col" style="gap: var(--list-gap);">
+                    {#each failedTasks as task (task.id)}
+                      <div
+                        animate:flip={{ duration: 280, easing: cubicOut }}
+                        in:fly={{ y: 8, duration: 190, easing: cubicOut }}
+                        out:fade={{ duration: 120 }}
+                      >
+                        <TaskCard
+                          {task}
+                          selected={selectedTaskId === task.id}
+                          onSelect={(id) => (selectedTaskId = selectedTaskId === id ? null : id)}
+                          onPause={(id) => api.pauseTask(id)}
+                          onResume={(id) => api.resumeTask(id)}
+                          onRetry={(id) => api.retryTask(id)}
+                          onReveal={handleReveal}
+                          onOpenFile={handleOpenFile}
+                          onDelete={(t, del) => handleDelete(t, del ?? false)}
+                          onNotify={notify}
+                        />
+                      </div>
+                    {/each}
+                  </div>
+                </section>
+              {/if}
+
+              <!-- Downloading Section (Green Status Dot) -->
+              {#if downloadingTasks.length > 0}
+                <section>
+                  <div class="flex items-center gap-2 mb-2.5">
+                    <span class="w-2 h-2 rounded-full bg-[#22c55e] shrink-0"></span>
+                    <h2 class="text-[13.5px] font-bold text-[var(--text-primary)]">
+                      正在下载
+                    </h2>
+                  </div>
+                  <div class="flex flex-col" style="gap: var(--list-gap);">
+                    {#each downloadingTasks as task (task.id)}
+                      <div
+                        animate:flip={{ duration: 280, easing: cubicOut }}
+                        in:fly={{ y: 8, duration: 190, easing: cubicOut }}
+                        out:fade={{ duration: 120 }}
+                      >
+                        <TaskCard
+                          {task}
+                          selected={selectedTaskId === task.id}
+                          onSelect={(id) => (selectedTaskId = selectedTaskId === id ? null : id)}
+                          onPause={(id) => api.pauseTask(id)}
+                          onResume={(id) => api.resumeTask(id)}
+                          onRetry={(id) => api.retryTask(id)}
+                          onReveal={handleReveal}
+                          onOpenFile={handleOpenFile}
+                          onDelete={(t, del) => handleDelete(t, del ?? false)}
+                          onNotify={notify}
+                        />
+                      </div>
+                    {/each}
+                  </div>
+                </section>
+              {/if}
+
+              <!-- Completed Section (Green Check Circle) -->
+              {#if recentCompletedTasks.length > 0}
+                <section>
+                  <div class="flex items-center gap-2 mb-2.5">
+                    <span class="w-3.5 h-3.5 rounded-full bg-[#22c55e] text-white inline-flex items-center justify-center shrink-0">
+                      <Check size={9.5} strokeWidth={3.2} />
+                    </span>
+                    <h2 class="text-[13.5px] font-bold text-[var(--text-primary)]">
+                      已完成
+                    </h2>
+                  </div>
+                  <div class="flex flex-col" style="gap: var(--list-gap);">
+                    {#each recentCompletedTasks as task (task.id)}
+                      <div
+                        animate:flip={{ duration: 280, easing: cubicOut }}
+                        in:fly={{ y: 8, duration: 190, easing: cubicOut }}
+                        out:fade={{ duration: 120 }}
+                      >
+                        <TaskCard
+                          {task}
+                          selected={selectedTaskId === task.id}
+                          onSelect={(id) => (selectedTaskId = selectedTaskId === id ? null : id)}
+                          onPause={(id) => api.pauseTask(id)}
+                          onResume={(id) => api.resumeTask(id)}
+                          onRetry={(id) => api.retryTask(id)}
+                          onReveal={handleReveal}
+                          onOpenFile={handleOpenFile}
+                          onDelete={(t, del) => handleDelete(t, del ?? false)}
+                          onNotify={notify}
+                        />
+                      </div>
+                    {/each}
+                  </div>
+                </section>
+              {/if}
+
+              <!-- Paused / Download History Section (Gray Dot) -->
+              {#if historyTasks.length > 0}
+                <section>
+                  <div class="flex items-center gap-2 mb-2.5">
+                    <span class="w-2 h-2 rounded-full bg-[#9ca3af] shrink-0"></span>
+                    <h2 class="text-[13.5px] font-bold text-[var(--text-primary)]">
+                      已暂停 / 下载历史
+                    </h2>
+                  </div>
+                  <div class="flex flex-col" style="gap: var(--list-gap);">
+                    {#each historyTasks as task (task.id)}
+                      <div
+                        animate:flip={{ duration: 280, easing: cubicOut }}
+                        in:fly={{ y: 8, duration: 190, easing: cubicOut }}
+                        out:fade={{ duration: 120 }}
+                      >
+                        <TaskCard
+                          {task}
+                          historyMode={true}
+                          selected={selectedTaskId === task.id}
+                          onSelect={(id) => (selectedTaskId = selectedTaskId === id ? null : id)}
+                          onPause={(id) => api.pauseTask(id)}
+                          onResume={(id) => api.resumeTask(id)}
+                          onRetry={(id) => api.retryTask(id)}
+                          onReveal={handleReveal}
+                          onOpenFile={handleOpenFile}
+                          onDelete={(t, del) => handleDelete(t, del ?? false)}
+                          onNotify={notify}
+                        />
+                      </div>
+                    {/each}
+                  </div>
+                </section>
+              {/if}
+            </div>
+          {/if}
+        </main>
+      </div>
+
+      <!-- Right Slide-over Task Detail Drawer -->
+      {#if selectedTask}
+        <TaskDetailDrawer
+          task={selectedTask}
+          onClose={() => (selectedTaskId = null)}
+          onNotify={notify}
+          onDelete={handleDelete}
+        />
+      {/if}
+      {/if}
+    </div>
+  </div>
+
+  <!-- Modals -->
+  {#if showNewModal}
+    <NewTaskModal
+      {prefs}
+      initialUrl={modalInitialUrl}
+      onClose={() => {
+        showNewModal = false;
+        modalInitialUrl = null;
+      }}
+      onCreated={(count) => notify(count > 1 ? `已添加 ${count} 个下载任务` : '已创建下载任务')}
+    />
+  {/if}
+
+  {#if showSettings}
+    <SettingsModal
+      {prefs}
+      {appInfo}
+      initialTab={settingsInitialTab}
+      onClose={() => {
+        showSettings = false;
+        refreshExtensionCount();
+        refreshDiskSpace();
+      }}
+      onSaved={(next) => {
+        prefs = next;
+        refreshDiskSpace(next.defaultDownloadDir);
+      }}
+      onNotify={notify}
+    />
+  {/if}
+
+  <!-- Auto-Shutdown Countdown Banner -->
+  {#if shutdownCountdown.active}
+    <div
+      use:springPop
+      class="fixed bottom-5 inset-x-0 mx-auto w-fit z-[65] px-4 py-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--bg-elevated)] shadow-[var(--shadow-modal)] flex items-center gap-3 text-[12.5px]"
+    >
+      <Power size={15} class="text-[var(--danger)]" />
+      <span class="text-[var(--text-primary)] font-medium tabular-nums">
+        所有任务已完成，将在 {shutdownCountdown.remainingSeconds} 秒后自动关机
+      </span>
+      <Button
+        variant="destructive"
+        size="xs"
+        onclick={handleCancelShutdown}
+      >
+        取消关机
+      </Button>
+    </div>
+  {/if}
+
+  <!-- Clipboard URL Detected Card -->
+  {#if clipboardPrompt && !showNewModal}
+    <div
+      use:springPop
+      class="fixed bottom-5 right-5 z-[55] w-[320px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-modal)] p-3.5 space-y-2.5"
+    >
+      <div class="flex items-start justify-between gap-2">
+        <div class="flex items-center gap-2 text-[12px] font-medium text-[var(--text-primary)]">
+          <Clipboard size={14} class="text-[var(--accent)]" />
+          <span>检测到剪贴板下载链接</span>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          onclick={() => (clipboardPrompt = null)}
+          class="w-6 h-6"
+          ariaLabel="关闭提示"
+        >
+          <X size={13} />
+        </Button>
+      </div>
+      <div class="text-[11.5px] text-[var(--text-secondary)] truncate" title={clipboardPrompt.url}>
+        {clipboardPrompt.filenameHint}
+      </div>
+      <div class="flex items-center justify-end gap-2">
+        <Button
+          variant="ghost"
+          size="xs"
+          onclick={() => (clipboardPrompt = null)}
+        >
+          忽略
+        </Button>
+        <Button
+          variant="primary"
+          size="xs"
+          onclick={() => openNewTaskWithUrl(clipboardPrompt?.url ?? null)}
+        >
+          一键下载
+        </Button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Browser Extension Handoff Confirmation Modal -->
+  {#if pendingHandoffs.length > 0}
+    <HandoffModal
+      handoff={pendingHandoffs[0]}
+      onResolved={(id, action) => {
+        pendingHandoffs = pendingHandoffs.filter((p) => p.handoffId !== id);
+        notify(
+          action === 'accept'
+            ? '已接管浏览器下载并开始高速传输'
+            : '已归还浏览器下载，该站点 5 分钟内不再接管'
+        );
+      }}
+      onNotify={notify}
+    />
+  {/if}
+
+  <!-- Sonner Stacked Floating Toasts (Top-Right below window dots so it never covers bottom buttons) -->
+  <Toaster
+    position="top-right"
+    offset={{ top: 68, right: 28 }}
+    richColors
+    closeButton
+    theme={resolvedTheme}
+  />
+</BitsTooltip.Provider>

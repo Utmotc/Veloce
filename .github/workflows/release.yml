@@ -1,0 +1,75 @@
+name: Release Veloce
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install frontend dependencies & build
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Build Tauri NSIS installer & CLI
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/veloce-target
+        run: |
+          npx tauri build --bundles nsis
+          cargo build --release -p veloce-cli
+
+      - name: Package portable ZIP & SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          if (-not $tag -or $tag -eq "main") { $tag = "0.1.0" }
+          ./scripts/package-release.ps1 -Version $tag -TargetDir "${{ runner.temp }}/veloce-target/release"
+          $nsisDir = "${{ runner.temp }}/veloce-target/release/bundle/nsis"
+          if (Test-Path $nsisDir) {
+            Copy-Item "$nsisDir/*.exe" "dist-release/" -Force
+          }
+
+      - name: Sign artifacts with Minisign (optional secret)
+        shell: pwsh
+        if: env.MINISIGN_SECRET_KEY != ''
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          Set-Content -Path "$env:RUNNER_TEMP/minisign.key" -Value $env:MINISIGN_SECRET_KEY -Encoding UTF8
+          Get-ChildItem dist-release -File | Where-Object { $_.Extension -in @(".zip", ".exe") } | ForEach-Object {
+            minisign -S -s "$env:RUNNER_TEMP/minisign.key" -m $_.FullName
+          }
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: |
+            dist-release/*.zip
+            dist-release/*.exe
+            dist-release/*.minisig
+            dist-release/SHA256SUMS.txt
