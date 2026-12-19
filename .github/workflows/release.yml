@@ -26,31 +26,37 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ". -> target"
+          workspaces: ". -> ${{ runner.temp }}/veloce-target"
 
       - name: Install frontend dependencies & build
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm ci
           npm run check
           npm run build
+          npm run test:ui
 
       - name: Build Tauri NSIS installer & CLI
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/veloce-target
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --workspace --locked
           npx tauri build --bundles nsis
-          cargo build --release -p veloce-cli
+          cargo build --release -p veloce-cli --locked
 
       - name: Package portable ZIP & SHA256SUMS
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
-          if (-not $tag -or $tag -eq "main") { $tag = "0.1.0" }
-          ./scripts/package-release.ps1 -Version $tag -TargetDir "${{ runner.temp }}/veloce-target/release"
-          $nsisDir = "${{ runner.temp }}/veloce-target/release/bundle/nsis"
-          if (Test-Path $nsisDir) {
-            Copy-Item "$nsisDir/*.exe" "dist-release/" -Force
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$tag") {
+            throw "Release tag must match the package version v$tag"
           }
+          ./scripts/package-release.ps1 -Version $tag -TargetDir "${{ runner.temp }}/veloce-target/release"
+          python scripts/verify-release.py
+          python scripts/test-cli.py "dist-release/Veloce-$tag-win64-portable/veloce-cli.exe"
+          python scripts/test-restart.py "dist-release/Veloce-$tag-win64-portable/veloce-cli.exe"
 
       - name: Sign artifacts with Minisign (optional secret)
         shell: pwsh

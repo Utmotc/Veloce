@@ -1,0 +1,85 @@
+
+import assert from 'node:assert/strict';
+import { preview } from 'vite';
+import { chromium } from 'playwright-core';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const server = await preview({configFile:false, preview:{host:'127.0.0.1',port:4188,open:false}});
+const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL ?? 'msedge',headless:true});
+const errors=[];
+try {
+  const page=await browser.newPage({viewport:{width:1140,height:740},colorScheme:'light'});
+  page.setDefaultTimeout(12000);
+  page.on('pageerror',e=>{errors.push(e.message); console.error(e)});
+  const out='logs/appearance';
+  fs.mkdirSync(out,{recursive:true});
+  const shot=async name=>{await page.waitForTimeout(450);await page.screenshot({path:path.join(out,name+'.png')});};
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const click=name=>button(name).click();
+  await page.goto(server.resolvedUrls.local[0]);
+  await page.evaluate(() => {
+    window.noticeAnimations = [];
+    document.addEventListener('animationstart', ({animationName}) => {
+      if (animationName.startsWith('notice-')) window.noticeAnimations.push(animationName);
+    });
+  });
+  await shot('main');
+  await click('设置');
+  await shot('general');
+  const nav=page.getByRole('navigation',{name:'设置分类'});
+  assert.deepEqual((await nav.getByRole('button').allTextContents()).map(s=>s.trim()),['常规设置','外观主题','网络与代理','高级设置']);
+  await click('外观主题');
+  await shot('appearance');
+  const root=page.locator('html');
+  const measure=()=>button('保存更改').evaluate(e=>[getComputedStyle(e).backgroundColor,getComputedStyle(e).fontSize]);
+  const original=await measure();
+  await click('松石绿');
+  await click('紧凑');
+  await click('大');
+  await click('毛玻璃');
+  await shot('green');
+  const selected=await measure();
+  console.log({original, selected});
+  assert.notEqual(original[0],selected[0]);
+  assert.notEqual(original[1],selected[1]);
+  assert.equal(await root.getAttribute('data-density'),'compact');
+  assert.equal(await root.getAttribute('data-surface'),'glass');
+  await click('深色');
+  await shot('dark');
+  await click('保存更改');
+  const toast=page.locator('[data-sonner-toast]').first();
+  await toast.waitFor({state:'visible'});
+  assert.equal(await toast.evaluate(e=>getComputedStyle(e).animationName),'notice-in');
+  await shot('toast');
+  await toast.locator('[data-close-button]').click();
+  await toast.waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(()=>window.noticeAnimations),['notice-in','notice-out']);
+  await click('保存更改');
+  await toast.waitFor({state:'visible'});
+  await page.mouse.move(10,10);
+  await toast.waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(()=>window.noticeAnimations),['notice-in','notice-out','notice-in','notice-out']);
+  await click('关闭设置');
+  await shot('saved');
+  assert.equal(await root.getAttribute('data-accent'),'emerald');
+  await click('设置');
+  await click('高级设置');
+  for (const tab of ['自动分类','定时限速','BT 与解压','凭据保险箱','接口与自动化','诊断与更新','网络与代理','外观主题']) await click(tab);
+  await click('玫瑰红');
+  await click('跟随系统');
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.waitForFunction(()=>document.documentElement.classList.contains('dark'));
+  await page.emulateMedia({colorScheme:'light'});
+  await page.waitForFunction(()=>!document.documentElement.classList.contains('dark'));
+  await page.setViewportSize({width:880,height:580});
+  await shot('small');
+  await click('关闭设置');
+  await page.waitForTimeout(400);
+  assert.equal(await root.getAttribute('data-accent'),'emerald');
+  assert.deepEqual(errors,[]);
+  console.log('UI smoke passed');
+} finally {
+  await browser.close();
+  await server.close();
+}

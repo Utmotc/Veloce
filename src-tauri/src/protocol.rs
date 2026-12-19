@@ -36,7 +36,7 @@ pub fn try_forward_open_to_running_instance(target: &str) -> bool {
     let Ok(paths) = AppPaths::discover() else {
         return false;
     };
-    let Ok(db) = Database::open(&paths.db_path) else {
+    let Ok(db) = Database::open_read_only(&paths.db_path) else {
         return false;
     };
     let Ok(prefs) = db.load_preferences() else {

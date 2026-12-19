@@ -1523,4 +1523,61 @@ mod tests {
         server.shutdown();
         engine.shutdown();
     }
+
+    #[tokio::test]
+    async fn paused_task_never_owns_an_existing_destination() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let paths = AppPaths::from_data_dir(tmp.path().to_owned(), true).expect("paths");
+        let engine = VeloceEngine::start(paths.clone()).expect("engine");
+        assert!(VeloceEngine::start(paths.clone()).is_err());
+        let output = tmp.path().join("existing.bin");
+        std::fs::write(&output, b"keep me").expect("original");
+        let req = serde_json::from_value(serde_json::json!({
+            "url": "https://example.invalid/existing.bin", "saveDir": tmp.path(),
+            "startImmediately": false, "headers": {"Cookie":"test-secret"}
+        })).expect("request");
+        let task = engine.create_task(req).expect("create");
+        assert!(!serde_json::to_string(&task).expect("json").contains("test-secret"));
+        let db = rusqlite::Connection::open(&paths.db_path).expect("open");
+        let stored: String = db.query_row("SELECT headers_json FROM tasks", [], |r| r.get(0)).expect("read");
+        assert!(stored.starts_with("enc:v1:") && !stored.contains("test-secret"));
+        let view = engine.get_task_view(&task.id).expect("view");
+        assert_eq!(view.record.headers["Cookie"], "test-secret");
+        engine.delete_task(&task.id, true).expect("delete");
+        assert_eq!(std::fs::read(output).expect("original file"), b"keep me");
+        engine.shutdown();
+    }
+
+    #[test]
+    fn legacy_headers_migrate_and_inspection_does_not_recover_active_tasks() {
+        use crate::db::Database;
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let path = tmp.path().join("veloce.db");
+        drop(Database::open(&path).expect("init"));
+        let conn = rusqlite::Connection::open(&path).expect("open");
+        conn.execute("INSERT INTO tasks(id,protocol,status,url,filename,save_dir,headers_json,created_at,updated_at)
+            VALUES ('t','http','running','https://example.invalid','a','.',?1,0,0)",
+            [r#"{"Authorization":"Bearer sample"}"#]).expect("legacy");
+        let reader = Database::open_read_only(&path).expect("read only");
+        assert!(reader.list_tasks().expect("list")[0].headers.is_empty());
+        assert!(reader.delete_task("t").is_err());
+        drop(reader);
+        let db = Database::open(&path).expect("migrate");
+        let task = db.get_task("t").expect("read").expect("task");
+        assert_eq!(task.status, TaskStatus::Running);
+        assert_eq!(task.headers["Authorization"], "Bearer sample");
+        let stored: String = conn.query_row("SELECT headers_json FROM tasks", [], |r| r.get(0)).expect("read");
+        assert!(!stored.contains("Bearer sample"));
+        let mut prefs = db.load_preferences().expect("prefs");
+        assert_eq!(prefs.accent_color, "zinc");
+        prefs.accent_color = "indigo".into();
+        prefs.theme = "dark".into();
+        prefs.appearance = Some(UiAppearance {
+            density: "compact".into(), font_scale: "lg".into(), surface_style: "glass".into()
+        });
+        db.save_preferences(&prefs).expect("save");
+        let restored = db.load_preferences().expect("reload");
+        assert_eq!(restored.accent_color, "indigo");
+        assert_eq!(restored.appearance.expect("appearance").font_scale, "lg");
+    }
 }

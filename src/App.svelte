@@ -7,9 +7,10 @@
   import { Popover, Tooltip as BitsTooltip } from 'bits-ui';
   import { api, createDefaultPreferences } from './lib/api';
   import { detectFileKind, formatSpeed } from './lib/format';
-  import './lib/appearance.svelte';
+  import { applyAppearanceToDom, initialAppearance, type AppearancePreview } from './lib/appearance.svelte';
   import type {
     AppInfo,
+    SettingsTab,
     CategoryFilter,
     ClipboardDetectedPayload,
     DiskSpaceInfo,
@@ -44,7 +45,7 @@
     ArrowDown,
   } from 'lucide-svelte';
 
-  type SettingsTab = 'general' | 'appearance' | 'network' | 'rules' | 'advanced';
+  let preview = $state<AppearancePreview | null>(null);
 
   let appInfo = $state<AppInfo | null>(null);
   let prefs = $state<Preferences>(createDefaultPreferences());
@@ -80,8 +81,11 @@
   let speedPopoverOpen = $state(false);
   let searchInputEl = $state<HTMLInputElement | null>(null);
 
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+  let systemDark = $state(systemTheme.matches);
+  const visual = $derived(preview ?? prefs);
   const resolvedTheme = $derived<'light' | 'dark'>(
-    prefs.theme === 'dark' ? 'dark' : 'light'
+    visual.theme === 'dark' || (visual.theme === 'system' && systemDark) ? 'dark' : 'light'
   );
 
   function notify(msg: string, isError = false) {
@@ -92,21 +96,11 @@
     }
   }
 
-  function applyTheme(p: Preferences) {
-    const root = document.documentElement;
-    root.setAttribute('data-accent', p.accentColor || 'zinc');
-    if (p.theme === 'light') {
-      root.classList.remove('dark');
-    } else if (p.theme === 'system') {
-      const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      root.classList.toggle('dark', dark);
-    } else {
-      root.classList.add('dark');
-    }
-  }
-
   $effect(() => {
-    applyTheme(prefs);
+    const root = document.documentElement;
+    root.dataset.accent = visual.accentColor || 'zinc';
+    root.classList.toggle('dark', resolvedTheme === 'dark');
+    applyAppearanceToDom(visual.appearance ?? initialAppearance);
   });
 
   async function refreshDiskSpace(dir?: string) {
@@ -132,6 +126,8 @@
   });
 
   onMount(() => {
+    const syncSystemTheme = () => { systemDark = systemTheme.matches; };
+    systemTheme.addEventListener('change', syncSystemTheme);
     let unlistenSnap: (() => void) | null = null;
     let unlistenShutdown: (() => void) | null = null;
     let unlistenClipboard: (() => void) | null = null;
@@ -207,6 +203,7 @@
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
+      systemTheme.removeEventListener('change', syncSystemTheme);
       window.removeEventListener('keydown', onKeyDown);
       if (unlistenSnap) unlistenSnap();
       if (unlistenShutdown) unlistenShutdown();
@@ -319,7 +316,7 @@
   }
 
   async function handleToggleTheme() {
-    const nextTheme = prefs.theme === 'dark' ? 'light' : 'dark';
+    const nextTheme = resolvedTheme === 'dark' ? 'light' : 'dark';
     try {
       prefs = await api.updatePreferences({ ...prefs, theme: nextTheme });
     } catch (err) {
@@ -388,7 +385,7 @@
 </script>
 
 <BitsTooltip.Provider delayDuration={250}>
-  <div class="h-screen w-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+  <div class="app-shell h-screen w-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
     <!-- Left Navigation Sidebar (spans full window height top-to-bottom) -->
     <Sidebar
       {activeView}
@@ -397,7 +394,7 @@
       {searchQuery}
       {snapshot}
       {appInfo}
-      {prefs}
+      prefs={{ ...prefs, theme: resolvedTheme }}
       {diskSpace}
       {extensionCount}
       {shutdownArmed}
@@ -751,6 +748,7 @@
       {prefs}
       {appInfo}
       initialTab={settingsInitialTab}
+      onPreview={(next) => (preview = next)}
       onClose={() => {
         showSettings = false;
         refreshExtensionCount();
@@ -787,7 +785,8 @@
   <!-- Clipboard URL Detected Card -->
   {#if clipboardPrompt && !showNewModal}
     <div
-      use:springPop
+      in:fly={{ x: 360, duration: 320, easing: cubicOut }}
+      out:fly={{ x: 360, duration: 200 }}
       class="fixed bottom-5 right-5 z-[55] w-[320px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-modal)] p-3.5 space-y-2.5"
     >
       <div class="flex items-start justify-between gap-2">
@@ -846,9 +845,12 @@
   <!-- Sonner Stacked Floating Toasts (Top-Right below window dots so it never covers bottom buttons) -->
   <Toaster
     position="top-right"
-    offset={{ top: 68, right: 28 }}
-    richColors
+    offset={{ top: showSettings ? 12 : 66, right: 22 }}
+    duration={3200}
+    visibleToasts={3}
+    gap={10}
     closeButton
+    closeButtonAriaLabel="关闭通知"
     theme={resolvedTheme}
   />
 </BitsTooltip.Provider>

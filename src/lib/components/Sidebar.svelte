@@ -44,7 +44,7 @@
     onFilterChange: (f: NavFilter) => void;
     onCategoryChange: (c: CategoryFilter) => void;
     onSearchChange: (q: string) => void;
-    onOpenSettings: (tab?: 'general' | 'appearance' | 'network' | 'rules' | 'advanced') => void;
+    onOpenSettings: (tab?: import('../types').SettingsTab) => void;
     onToggleTheme: () => void;
     onToggleShutdownArmed: () => void;
     searchInputEl?: HTMLInputElement | null;
@@ -151,7 +151,7 @@
           Veloce
         </span>
         <span class="text-[11px] font-medium text-[var(--text-muted)] tracking-[0.02em] leading-none">
-          v{appInfo?.version ?? '0.1.0'}
+          v{appInfo?.version ?? '0.1.1'}
         </span>
       </div>
     </div>
@@ -212,7 +212,7 @@
               onFilterChange(item.id);
             }}
             class="w-full h-[var(--nav-item-h)] px-3.5 rounded-[12px] justify-between text-[13.5px] {isActive
-              ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-semibold hover:bg-[var(--bg-nav-active)]'
+              ? 'bg-[var(--bg-nav-active)] text-[var(--accent-ink)] font-semibold hover:bg-[var(--bg-nav-active)]'
               : 'text-[var(--text-nav)] font-normal hover:bg-[var(--bg-nav-active)]/60 hover:text-[var(--text-primary)]'}"
           >
             <span class="flex items-center gap-3">
@@ -220,7 +220,7 @@
                 size={16.5}
                 strokeWidth={isActive ? 2.2 : 1.75}
                 fill={isActive && item.id === 'all' ? 'currentColor' : 'none'}
-                class={isActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-nav)]'}
+                class={isActive ? 'text-[var(--accent-ink)]' : 'text-[var(--text-nav)]'}
               />
               <span>{item.label}</span>
             </span>
@@ -250,14 +250,14 @@
           size="sm"
           onclick={() => onViewChange('extensions')}
           class="w-full h-[var(--nav-item-h)] px-3.5 rounded-[12px] justify-between text-[13.5px] {isExtActive
-            ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-semibold hover:bg-[var(--bg-nav-active)]'
+            ? 'bg-[var(--bg-nav-active)] text-[var(--accent-ink)] font-semibold hover:bg-[var(--bg-nav-active)]'
             : 'text-[var(--text-nav)] font-normal hover:bg-[var(--bg-nav-active)]/60 hover:text-[var(--text-primary)]'}"
         >
           <span class="flex items-center gap-3">
             <Puzzle
               size={16.5}
               strokeWidth={isExtActive ? 2.2 : 1.75}
-              class={isExtActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-nav)]'}
+              class={isExtActive ? 'text-[var(--accent-ink)]' : 'text-[var(--text-nav)]'}
             />
             <span>扩展工具</span>
           </span>
@@ -313,13 +313,13 @@
                   onFilterChange('all');
                 }}
                 class="w-full h-[var(--nav-item-h)] px-3.5 rounded-[12px] justify-start gap-3 text-[13.5px] {isSelected
-                  ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-semibold hover:bg-[var(--bg-nav-active)]'
+                  ? 'bg-[var(--bg-nav-active)] text-[var(--accent-ink)] font-semibold hover:bg-[var(--bg-nav-active)]'
                   : 'text-[var(--text-nav)] font-normal hover:bg-[var(--bg-nav-active)]/60 hover:text-[var(--text-primary)]'}"
               >
                 <Icon
                   size={16.5}
                   strokeWidth={isSelected ? 2.2 : 1.75}
-                  class={isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-nav)]'}
+                  class={isSelected ? 'text-[var(--accent-ink)]' : 'text-[var(--text-nav)]'}
                 />
                 <span>{cat.label}</span>
               </Button>
@@ -334,7 +334,7 @@
   <div class="px-5 pt-3 pb-4 space-y-2">
     <div class="text-[11.5px] font-medium text-[var(--text-primary)] tabular-nums truncate">
       {#if diskSpace && diskSpace.totalBytes > 0}
-        存储空间 {formatStorageGb(diskSpace.totalBytes)} 中剩余 {formatStorageGb(diskSpace.freeBytes)}
+        可用 {formatStorageGb(diskSpace.freeBytes)} / {formatStorageGb(diskSpace.totalBytes)}
       {:else}
         存储空间 读取中…
       {/if}

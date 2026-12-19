@@ -9,3 +9,9 @@ data/
 portable.flag
 *.vpart
 Veloce.exe
+dist-release/
+src-tauri/gen/
+logs/
+*.db*
+vault.key
+*.veloce-vault

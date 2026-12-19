@@ -62,6 +62,13 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if matches!(cli.command, Commands::List | Commands::Probe { .. }) {
+        if let Err(e) = inspect(&paths, &cli.command).await {
+            eprintln!("Query failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let engine = match VeloceEngine::start(paths) {
         Ok(e) => e,
         Err(e) => {
@@ -71,16 +78,7 @@ async fn main() {
     };
 
     match cli.command {
-        Commands::Probe { url } => match engine.probe_url(&url, None, None).await {
-            Ok(info) => match serde_json::to_string_pretty(&info) {
-                Ok(json) => println!("{json}"),
-                Err(e) => eprintln!("JSON error: {e}"),
-            },
-            Err(e) => {
-                eprintln!("Probe failed: {e}");
-                std::process::exit(1);
-            }
-        },
+        Commands::List | Commands::Probe { .. } => return,
         Commands::Download {
             url,
             dir,
@@ -155,24 +153,6 @@ async fn main() {
                 }
             }
         }
-        Commands::List => match engine.get_snapshot() {
-            Ok(snap) => {
-                for t in snap.tasks {
-                    println!(
-                        "{}  [{:?}]  {}  ({} / {:?} bytes)",
-                        t.record.id,
-                        t.record.status,
-                        t.record.filename,
-                        t.record.downloaded_bytes,
-                        t.record.total_bytes
-                    );
-                }
-            }
-            Err(e) => {
-                eprintln!("List failed: {e}");
-                std::process::exit(1);
-            }
-        },
         Commands::Serve { port } => {
             if let Some(p) = port {
                 let mut prefs = engine.preferences();
@@ -211,4 +191,28 @@ async fn main() {
     }
 
     engine.shutdown();
+}
+
+async fn inspect(paths: &AppPaths, command: &Commands) -> veloce_core::VeloceResult<()> {
+    use veloce_core::db::Database;
+    use veloce_core::engine::http::probe::{build_headers, probe_url};
+    use veloce_core::network::proxy::{build_http_client, ProxyScope};
+    let db = paths.db_path.try_exists()?.then(|| Database::open_read_only(&paths.db_path)).transpose()?;
+    if let Commands::Probe { url } = command {
+        let (prefs, rules) = match db {
+            Some(db) => (db.load_preferences()?, db.list_category_rules()?),
+            None => (veloce_core::config::default_preferences(), Vec::new()),
+        };
+        let client = build_http_client(&prefs.proxy, ProxyScope::Download)?;
+        let headers = build_headers(&Default::default(), None, &prefs.user_agent);
+        let info = probe_url(&client, url, &headers, std::path::Path::new(&prefs.default_download_dir),
+            &rules, prefs.auto_categorize).await?;
+        println!("{}", serde_json::to_string_pretty(&info)?);
+    } else if let Some(db) = db {
+        for t in db.list_tasks()? {
+            println!("{}  [{:?}]  {}  ({} / {:?} bytes)",
+                t.id, t.status, t.filename, t.downloaded_bytes, t.total_bytes);
+        }
+    }
+    Ok(())
 }

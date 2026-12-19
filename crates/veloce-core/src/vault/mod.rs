@@ -315,6 +315,43 @@ impl CredentialVault {
     }
 }
 
+// Task headers share the local vault key. Bind each envelope to its task and purpose.
+pub(crate) struct HeaderCipher(Aes256Gcm);
+
+impl HeaderCipher {
+    pub(crate) fn open(dir: &Path) -> VeloceResult<Self> {
+        let key = load_or_create_master_key(&dir.join("vault.key"))?;
+        Ok(Self(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key))))
+    }
+
+    pub(crate) fn seal(&self, id: &str, json: &str) -> VeloceResult<String> {
+        use aes_gcm::aead::{AeadCore, OsRng, Payload};
+        if json == "{}" {
+            return Ok(json.to_owned());
+        }
+        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let aad = format!("veloce:headers:v1:{id}");
+        let bytes = self.0.encrypt(&nonce, Payload { msg: json.as_bytes(), aad: aad.as_bytes() })
+            .map_err(|_| VeloceError::Internal("任务请求头加密失败".into()))?;
+        Ok(format!("enc:v1:{}:{}", BASE64.encode(nonce), BASE64.encode(bytes)))
+    }
+
+    pub(crate) fn unseal(&self, id: &str, envelope: &str) -> VeloceResult<String> {
+        use aes_gcm::aead::Payload;
+        let invalid = || VeloceError::IntegrityFailed("任务请求头解密失败，请检查 vault.key".into());
+        let (nonce, body) = envelope.strip_prefix("enc:v1:")
+            .and_then(|s| s.split_once(':')).ok_or_else(invalid)?;
+        let nonce = BASE64.decode(nonce).map_err(|_| invalid())?;
+        if nonce.len() != 12 { return Err(invalid()); }
+        let body = BASE64.decode(body).map_err(|_| invalid())?;
+        let aad = format!("veloce:headers:v1:{id}");
+        let bytes = self.0.decrypt(Nonce::from_slice(&nonce), Payload {
+            msg: &body, aad: aad.as_bytes()
+        }).map_err(|_| invalid())?;
+        String::from_utf8(bytes).map_err(|_| invalid())
+    }
+}
+
 fn load_or_create_master_key(path: &Path) -> VeloceResult<[u8; 32]> {
     if path.exists() {
         let raw = std::fs::read_to_string(path)?;

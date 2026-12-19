@@ -551,6 +551,7 @@
       <Trash2 size={13} />
       <span>仅删记录</span>
     </Button>
+    {#if task.status === 'completed' && task.protocol !== 'bt'}
     <Button
       variant="destructive-outline"
       size="sm"
@@ -560,5 +561,6 @@
       <Trash2 size={13} />
       <span>删除并移入回收站</span>
     </Button>
+    {/if}
   </div>
 </aside>

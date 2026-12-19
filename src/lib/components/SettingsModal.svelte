@@ -1,4 +1,9 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { initialAppearance, type AppearancePreview, type UiAppearance } from '../appearance.svelte';
+  import AppearancePane from './AppearancePane.svelte';
+  import type { SettingsTab } from '../types';
+  import { ChevronDown, Settings2 } from 'lucide-svelte';
   import { api, createDefaultPreferences } from '../api';
   import { formatSpeed, formatBytes } from '../format';
   import {
@@ -57,24 +62,40 @@
   interface Props {
     prefs: Preferences;
     appInfo: AppInfo | null;
-    initialTab?: 'general' | 'network' | 'api' | 'vault' | 'bt' | 'schedule' | 'appearance' | 'categories' | 'diagnostics';
+    initialTab?: SettingsTab;
+    onPreview: (next: AppearancePreview | null) => void;
     onClose: () => void;
     onSaved: (next: Preferences) => void;
     onNotify: (msg: string, isError?: boolean) => void;
   }
 
-  let { prefs, appInfo, initialTab = 'general', onClose, onSaved, onNotify }: Props = $props();
+  let { prefs, appInfo, initialTab = 'general', onPreview, onClose, onSaved, onNotify }: Props = $props();
 
-  let tab = $state<'general' | 'network' | 'api' | 'vault' | 'bt' | 'schedule' | 'appearance' | 'categories' | 'diagnostics'>('general');
+  let tab = $state<SettingsTab>('general');
+  let advanced = $state(false);
+  let saving = $state(false);
+  let look = $state<UiAppearance>({ ...initialAppearance });
+  let draft = $state<Preferences>(createDefaultPreferences());
+  const savedLook = $derived(prefs.appearance ?? initialAppearance);
+  const previewing = $derived(
+    draft.theme !== prefs.theme || draft.accentColor !== prefs.accentColor ||
+    look.density !== savedLook.density || look.fontScale !== savedLook.fontScale ||
+    look.surfaceStyle !== savedLook.surfaceStyle
+  );
+  let content: HTMLDivElement;
+  function selectTab(id: SettingsTab) {
+    tab = id;
+    content?.scrollTo(0, 0);
+  }
   let appliedInitialTab = false;
   $effect(() => {
     if (!appliedInitialTab) {
       appliedInitialTab = true;
       tab = initialTab;
+      advanced = !['general', 'appearance', 'network'].includes(tab);
     }
   });
   let showToken = $state(false);
-  let draft = $state<Preferences>(createDefaultPreferences());
   let globalLimitKbps = $state(0);
 
   // Category rules state
@@ -142,6 +163,7 @@
   ];
 
   $effect(() => {
+    look = { ...(prefs.appearance ?? initialAppearance) };
     draft = {
       ...prefs,
       proxy: { ...prefs.proxy },
@@ -170,15 +192,10 @@
     api.getProtocolAssociationStatus().then((p) => (protocolStatus = p)).catch(() => {});
   });
 
-  const accents = [
-    { id: 'blue', label: '经典蓝', color: '#3b82f6' },
-    { id: 'indigo', label: '电光靛', color: '#6366f1' },
-    { id: 'emerald', label: '翡翠绿', color: '#10b981' },
-    { id: 'cyan', label: '极光青', color: '#06b6d4' },
-    { id: 'amber', label: '琥珀金', color: '#f59e0b' },
-    { id: 'rose', label: '绯红玫', color: '#f43f5e' },
-    { id: 'zinc', label: '极简灰', color: '#71717a' },
-  ];
+  $effect(() => {
+    onPreview({ theme: draft.theme, accentColor: draft.accentColor, appearance: { ...look } });
+  });
+  onDestroy(() => onPreview(null));
 
   async function chooseDefaultDir() {
     const picked = await api.pickDirectory(draft.defaultDownloadDir);
@@ -186,9 +203,12 @@
   }
 
   async function savePreferences() {
+    if (saving) return;
+    saving = true;
     try {
       const payload: Preferences = {
         ...draft,
+        appearance: { ...look },
         globalSpeedLimitBps: Math.max(0, globalLimitKbps) * 1024,
         bt: {
           ...draft.bt,
@@ -200,9 +220,11 @@
       };
       const updated = await api.updatePreferences(payload);
       onSaved(updated);
-      onNotify('偏好设置已保存');
+      onNotify('设置已保存');
     } catch (err) {
       onNotify(`保存失败：${err}`, true);
+    } finally {
+      saving = false;
     }
   }
 
@@ -647,240 +669,95 @@
   }
 
   const tabs = [
-    { id: 'general' as const, label: '下载与系统', desc: '默认保存路径、并发性能、托盘行为与智能校验', icon: Sliders },
-    { id: 'network' as const, label: '网络与镜像', desc: '作用域代理配置与 GitHub 镜像节点测速回退', icon: Globe },
-    { id: 'api' as const, label: '接口自动化', desc: '本地 REST / MCP 服务、扩展接管与 Webhook 脚本', icon: Plug },
-    { id: 'vault' as const, label: '凭据保险箱', desc: 'AES-256-GCM 加密凭据、隔离登录与迁移备份', icon: KeyRound },
-    { id: 'bt' as const, label: 'BT 与解压', desc: 'BitTorrent 引擎、自动解压、悬浮球与系统协议', icon: HardDriveDownload },
-    { id: 'schedule' as const, label: '定时限速', desc: '按星期与时间段自动切换下载带宽上限', icon: Clock },
-    { id: 'categories' as const, label: '自动分类', desc: '根据文件后缀自动归类到指定子目录或路径', icon: FolderTree },
-    { id: 'appearance' as const, label: '外观主题', desc: '切换浅色、暗黑模式与全局主题强调色', icon: Palette },
-    { id: 'diagnostics' as const, label: '诊断运维', desc: '数据库完整性自检与脱敏诊断日志导出', icon: Stethoscope },
-  ];
-
-  const activeTabMeta = $derived(tabs.find((t) => t.id === tab) ?? tabs[0]);
+    { id: 'general', label: '常规设置', icon: Sliders },
+    { id: 'appearance', label: '外观主题', icon: Palette },
+    { id: 'network', label: '网络与代理', icon: Globe },
+  ] as const;
+  const extraTabs = [
+    { id: 'categories', label: '自动分类', icon: FolderTree },
+    { id: 'schedule', label: '定时限速', icon: Clock },
+    { id: 'bt', label: 'BT 与解压', icon: HardDriveDownload },
+    { id: 'vault', label: '凭据保险箱', icon: KeyRound },
+    { id: 'api', label: '接口与自动化', icon: Plug },
+    { id: 'diagnostics', label: '诊断与更新', icon: Stethoscope },
+  ] as const;
+  const activeTabMeta = $derived([...tabs, ...extraTabs].find((t) => t.id === tab) ?? tabs[0]);
 </script>
 
-<Dialog open={true} {onClose} maxWidth="max-w-[900px]" class="h-[680px] max-h-[calc(100vh-2rem)] flex overflow-hidden rounded-[22px]">
-  <!-- Left Navigation Rail (unified with main Sidebar monochrome style, taller 46px nav items) -->
-  <div class="w-[224px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] flex flex-col select-none">
-    <div class="px-5 pt-7 pb-5 flex items-center justify-between">
-      <span class="text-[16.5px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">偏好设置</span>
-      <Badge variant="secondary" size="xs" class="text-[10.5px] font-normal text-[var(--text-muted)]">
-        v{appInfo?.version ?? '0.1.0'}
-      </Badge>
-    </div>
+{#snippet navItem(t: typeof tabs[number] | typeof extraTabs[number])}
+  {@const Icon = t.icon}
+  <button class="nav-item" aria-current={tab === t.id ? 'page' : undefined} onclick={() => selectTab(t.id)}>
+    <Icon size={16} strokeWidth={1.8} />{t.label}
+  </button>
+{/snippet}
 
-    <nav class="flex-1 overflow-y-auto veloce-scroll space-y-1.5 pb-4">
-      {#each tabs as t (t.id)}
-        {@const Icon = t.icon}
-        {@const active = tab === t.id}
-        <div class="relative px-3">
-          {#if active}
-            <span
-              aria-hidden="true"
-              class="absolute left-0 top-1/2 -translate-y-1/2 w-[3.5px] h-[26px] rounded-r-full bg-[#111111] dark:bg-white"
-            ></span>
-          {/if}
-          <Button
-            variant="ghost"
-            size="sm"
-            onclick={() => (tab = t.id)}
-            class="w-full h-[46px] px-3.5 rounded-[12px] justify-start gap-3 text-[13.5px] {active
-              ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-semibold hover:bg-[var(--bg-nav-active)]'
-              : 'text-[var(--text-nav)] font-normal hover:bg-[var(--bg-nav-active)]/60 hover:text-[var(--text-primary)]'}"
-          >
-            <Icon size={16.5} strokeWidth={active ? 2.1 : 1.75} class={active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'} />
-            <span>{t.label}</span>
-          </Button>
-        </div>
+<Dialog {onClose} maxWidth="max-w-[846px]" class="h-[610px] max-h-[calc(100vh-2rem)] flex overflow-hidden rounded-[20px]">
+  <aside class="settings-rail">
+    <div class="px-3 pt-1 pb-5 text-[17px] font-bold">设置</div>
+    <nav class="flex-1 overflow-y-auto veloce-scroll" aria-label="设置分类">
+      {#each tabs as item}
+        {@render navItem(item)}
       {/each}
+      <div class="my-3 mx-3 h-px bg-[var(--border-subtle)]"></div>
+      <button class="nav-item" aria-expanded={advanced} onclick={() => {
+        advanced = !advanced;
+        if (!advanced && extraTabs.some(t => t.id === tab)) selectTab('general');
+      }}>
+        <Settings2 size={16} strokeWidth={1.8} />高级设置
+        <ChevronDown class="ml-auto transition-transform {advanced ? 'rotate-180' : ''}" size={14} />
+      </button>
+      {#if advanced}
+        <div class="pl-2">
+          {#each extraTabs as item}
+            {@render navItem(item)}
+          {/each}
+        </div>
+      {/if}
     </nav>
-
-    <div class="p-3.5 border-t border-[var(--border-subtle)]">
-      <div class="px-3.5 py-2.5 rounded-[12px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] space-y-1">
-        <div class="flex items-center justify-between">
-          <span class="font-medium text-[var(--text-primary)]">
-            {appInfo?.portableMode ? '绿色便携模式' : '标准安装模式'}
-          </span>
-          <span class="w-1.5 h-1.5 rounded-full bg-[#22c55e]"></span>
-        </div>
-        <div class="truncate text-[10.5px]" title={appInfo?.dataDir}>{appInfo?.dataDir}</div>
-      </div>
+    <div class="pt-4 px-3 text-[11px] text-[var(--text-secondary)]" title={appInfo?.dataDir}>
+      Veloce {appInfo?.version ?? '0.1.1'} · {appInfo?.portableMode ? '便携版' : '安装版'}
     </div>
-  </div>
-
-  <!-- Right Content Pane -->
-  <div class="flex-1 flex flex-col min-w-0 h-full bg-[var(--bg-canvas)]">
-    <!-- Airy Header -->
-    <div class="px-8 pt-7 pb-5 shrink-0 flex items-start justify-between gap-4 border-b border-[var(--border-subtle)]">
-      <div>
-        <h2 class="text-[19px] font-bold tracking-[-0.02em] text-[var(--text-primary)] leading-tight">
-          {activeTabMeta.label}
-        </h2>
-        <p class="mt-1.5 text-[12.5px] text-[var(--text-muted)]">
-          {activeTabMeta.desc}
-        </p>
-      </div>
-      <Button
-        variant="outline"
-        size="icon-sm"
-        onclick={onClose}
-        ariaLabel="关闭设置"
-      >
-        <X size={14} />
-      </Button>
+  </aside>
+  <div class="flex-1 flex flex-col min-w-0 h-full">
+    <div class="px-7 pt-5 pb-4 flex items-center justify-between">
+      <h2 class="text-[18px] font-bold">{activeTabMeta.label}</h2>
+      <Button variant="ghost" size="icon-sm" onclick={onClose} ariaLabel="关闭设置"><X size={16} /></Button>
     </div>
-
-    <!-- Scrollable Grouped Content (generous vertical rhythm & row padding) -->
-    <div class="flex-1 overflow-y-auto veloce-scroll px-8 py-6 space-y-7">
+    <div bind:this={content} class="flex-1 overflow-y-auto veloce-scroll px-7 pt-1 pb-5 space-y-4">
       {#if tab === 'general'}
-        <!-- Group 1: Storage & Speed -->
-        <div class="space-y-2.5">
-          <div class="px-1 text-[12px] font-semibold text-[var(--text-muted)]">存储与传输性能</div>
-          <div class="rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)] overflow-hidden">
-            <div class="px-6 py-5 space-y-2.5">
-              <label for="def-dir" class="text-[13px] font-medium text-[var(--text-primary)]">默认下载目录</label>
-              <div class="flex items-center gap-2.5">
-                <Input
-                  id="def-dir"
-                  type="text"
-                  bind:value={draft.defaultDownloadDir}
-                  class="flex-1 h-9.5 rounded-[11px]"
-                />
-                <Button
-                  variant="outline"
-                  size="default"
-                  onclick={chooseDefaultDir}
-                >
-                  <FolderOpen size={14} />
-                  <span>浏览目录</span>
-                </Button>
-              </div>
-            </div>
-
-            <div class="px-6 py-5 grid grid-cols-2 gap-7">
-              <div class="space-y-2.5">
-                <div class="flex items-center justify-between text-[13px]">
-                  <span class="font-medium text-[var(--text-primary)]">最大并发任务数</span>
-                  <Badge variant="primary" size="xs" class="px-2.5">{draft.maxConcurrentTasks} 个</Badge>
-                </div>
-                <Slider min={1} max={10} bind:value={draft.maxConcurrentTasks} />
-              </div>
-
-              <div class="space-y-2.5">
-                <div class="flex items-center justify-between text-[13px]">
-                  <span class="font-medium text-[var(--text-primary)]">默认分片线程数</span>
-                  <Badge variant="primary" size="xs" class="px-2.5">{draft.defaultConnections} 线程</Badge>
-                </div>
-                <Slider min={1} max={32} bind:value={draft.defaultConnections} />
-              </div>
-            </div>
-
-            <div class="px-6 py-4.5 flex items-center justify-between gap-4">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">全局下载限速</div>
-                <div class="text-[12px] text-[var(--text-muted)]">设为 0 表示不限制总下载速率</div>
-              </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <Input
-                  id="global-limit"
-                  type="number"
-                  min="0"
-                  step="256"
-                  bind:value={globalLimitKbps}
-                  class="w-28 h-9 text-right text-[12.5px] tabular-nums"
-                />
-                <span class="text-[12px] text-[var(--text-muted)]">KB/s</span>
-              </div>
-            </div>
+        <div class="space-y-2.5 pb-3">
+          <label for="def-dir" class="text-[13px] font-medium">下载位置</label>
+          <div class="flex items-center gap-2.5">
+            <Input id="def-dir" bind:value={draft.defaultDownloadDir} class="flex-1 min-w-0 h-9" />
+            <Button variant="outline" onclick={chooseDefaultDir}><FolderOpen size={14} />浏览</Button>
           </div>
         </div>
-
-        <!-- Group 2: Window & System Behavior -->
-        <div class="space-y-2.5">
-          <div class="px-1 text-[12px] font-semibold text-[var(--text-muted)]">窗口与系统行为</div>
-          <div class="rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)] overflow-hidden">
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">点击关闭按钮时</div>
-                <div class="text-[12px] text-[var(--text-muted)]">选择点击右上角关闭按钮后的默认窗口动作</div>
-              </div>
-              <Select
-                size="sm"
-                class="w-[184px]"
-                value={draft.closeBehavior}
-                onValueChange={(v) => (draft.closeBehavior = v as typeof draft.closeBehavior)}
-                options={[
-                  { value: 'minimize_to_tray', label: '最小化到系统托盘' },
-                  { value: 'exit', label: '直接退出 Veloce' },
-                ]}
-              />
-            </div>
-
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">极致轻量模式（销毁 WebView）</div>
-                <div class="text-[12px] text-[var(--text-muted)]">最小化到托盘时销毁界面进程释放内存，Rust 核心继续后台下载</div>
-              </div>
-              <Switch bind:checked={draft.lightweightMode} ariaLabel="极致轻量模式" />
-            </div>
-
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">托盘悬停显示实时网速</div>
-                <div class="text-[12px] text-[var(--text-muted)]">下载时在系统托盘提示中动态更新任务数与总速率</div>
-              </div>
-              <Switch bind:checked={draft.showTraySpeed} ariaLabel="托盘悬停显示实时网速" />
-            </div>
-
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">Windows 通知中心聚合进度条</div>
-                <div class="text-[12px] text-[var(--text-muted)]">后台下载时原地静默更新通知进度，完成或失败时提醒</div>
-              </div>
-              <Switch bind:checked={draft.toastProgressEnabled} ariaLabel="Windows 通知中心聚合进度条" />
-            </div>
-
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">下载期间防止系统休眠</div>
-                <div class="text-[12px] text-[var(--text-muted)]">有活跃下载任务时阻止电脑自动睡眠，完成后恢复</div>
-              </div>
-              <Switch bind:checked={draft.keepAwake} ariaLabel="下载期间防止系统休眠" />
+        <div class="rows">
+          <div><span>下载限速<small>设为 0 时不限速</small></span>
+            <div class="flex gap-2 items-center">
+              <Input id="global-limit" type="number" min="0" step="256" bind:value={globalLimitKbps} class="w-24 h-8 text-right tabular-nums" />
+              <span class="text-[12px] text-[var(--text-secondary)]">KB/s</span>
             </div>
           </div>
-        </div>
-
-        <!-- Group 3: Smart Features -->
-        <div class="space-y-2.5">
-          <div class="px-1 text-[12px] font-semibold text-[var(--text-muted)]">智能辅助与校验</div>
-          <div class="rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)] overflow-hidden">
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">剪贴板下载链接智能监测</div>
-                <div class="text-[12px] text-[var(--text-muted)]">检测到复制可下载直链时弹出轻提示，一键发起下载</div>
-              </div>
-              <Switch bind:checked={draft.clipboardMonitor} ariaLabel="剪贴板下载链接智能监测" />
-            </div>
-
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">分片级增量 SHA-256 完整性校验</div>
-                <div class="text-[12px] text-[var(--text-muted)]">落盘时复核分片一致性并自动生成全量 SHA-256</div>
-              </div>
-              <Switch bind:checked={draft.verifyChunkSha256} ariaLabel="分片级增量 SHA-256 完整性校验" />
-            </div>
-
-            <div class="px-6 py-4.5 flex items-center justify-between gap-5">
-              <div class="space-y-0.5">
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">默认按文件类型自动分类</div>
-                <div class="text-[12px] text-[var(--text-muted)]">新建任务未手动指定目录时，按后缀自动归入子目录</div>
-              </div>
-              <Switch bind:checked={draft.autoCategorize} ariaLabel="默认按文件类型自动分类" />
-            </div>
+          <div>检测剪贴板下载链接<Switch bind:checked={draft.clipboardMonitor} ariaLabel="检测剪贴板下载链接" /></div>
+          <div>按文件类型自动分类<Switch bind:checked={draft.autoCategorize} ariaLabel="按文件类型自动分类" /></div>
+          <div>关闭主窗口时
+            <Select size="sm" class="w-[160px]" value={draft.closeBehavior}
+              onValueChange={(v) => (draft.closeBehavior = v as typeof draft.closeBehavior)}
+              options={[{ value: 'minimize_to_tray', label: '最小化到托盘' }, { value: 'exit', label: '退出 Veloce' }]} />
           </div>
         </div>
+        <details class="advanced-panel">
+          <summary>下载与后台高级设置<ChevronDown size={15} /></summary>
+          <div class="rows">
+            <div><span>同时下载 {draft.maxConcurrentTasks} 个任务</span><div class="w-48"><Slider min={1} max={10} bind:value={draft.maxConcurrentTasks} /></div></div>
+            <div><span>每个任务 {draft.defaultConnections} 个连接</span><div class="w-48"><Slider min={1} max={32} bind:value={draft.defaultConnections} /></div></div>
+            <div>校验分片完整性（SHA-256）<Switch bind:checked={draft.verifyChunkSha256} ariaLabel="校验分片完整性" /></div>
+            <div>最小化到托盘时释放界面内存<Switch bind:checked={draft.lightweightMode} ariaLabel="轻量模式" /></div>
+            <div>在 Windows 通知中显示下载进度<Switch bind:checked={draft.toastProgressEnabled} ariaLabel="显示下载进度" /></div>
+            <div>下载时阻止自动休眠<Switch bind:checked={draft.keepAwake} ariaLabel="下载时阻止自动休眠" /></div>
+          </div>
+        </details>
       {:else if tab === 'network'}
         <!-- Proxy Config -->
         <div class="space-y-2">
@@ -959,9 +836,8 @@
           </div>
         </div>
 
-        <!-- GitHub Mirrors -->
-        <div class="space-y-2">
-          <div class="px-1 text-[11.5px] font-semibold text-[var(--text-muted)]">GitHub 加速镜像</div>
+        <details class="advanced-panel">
+          <summary>GitHub 镜像与测速<ChevronDown size={15} /></summary>
           <div class="rounded-[16px] p-6 bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-5">
             <div class="flex items-center justify-between gap-3">
               <div class="inline-flex items-center gap-3">
@@ -1055,7 +931,7 @@
               </Button>
             </div>
           </div>
-        </div>
+        </details>
       {:else if tab === 'schedule'}
         <div class="space-y-2.5">
           {#if schedules.length === 0}
@@ -1145,90 +1021,18 @@
           </div>
         </div>
       {:else if tab === 'appearance'}
-        <!-- Theme Mode with Visual Mini Previews -->
-        <div class="space-y-2.5">
-          <div class="px-1 text-[11.5px] font-semibold text-[var(--text-muted)]">界面外观模式</div>
-          <div class="grid grid-cols-3 gap-3.5">
-            {#each [
-              { id: 'light', label: '纯净浅色', desc: '极简留白', icon: Sun },
-              { id: 'dark', label: '深邃暗黑', desc: '护眼沉浸', icon: Moon },
-              { id: 'system', label: '跟随系统', desc: '自动切换', icon: Monitor },
-            ] as mode (mode.id)}
-              {@const Icon = mode.icon}
-              {@const selected = draft.theme === mode.id}
-              <button
-                type="button"
-                onclick={() => {
-                  draft.theme = mode.id;
-                  savePreferences();
-                }}
-                class="text-left p-3.5 rounded-[16px] border transition-all cursor-pointer space-y-3 {selected
-                  ? 'border-[#111111] dark:border-white ring-[3px] ring-[var(--ring-focus)] bg-[var(--bg-surface)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'}"
-              >
-                <!-- Mini UI Preview Box -->
-                <div
-                  class="h-16 rounded-[10px] border overflow-hidden flex {mode.id === 'dark'
-                    ? 'bg-[#0e1015] border-white/10'
-                    : mode.id === 'light'
-                      ? 'bg-white border-[#e5e7eb]'
-                      : 'bg-gradient-to-r from-white via-white to-[#0e1015] border-[#d8dce3]'}"
-                >
-                  <div class="w-1/3 h-full p-2 space-y-1.5 {mode.id === 'dark' ? 'bg-[#141720] border-r border-white/10' : 'bg-[#f8f9fb] border-r border-[#eceef2]'}">
-                    <div class="h-1.5 w-8 rounded-full {mode.id === 'dark' ? 'bg-white/60' : 'bg-[#111111]'}"></div>
-                    <div class="h-1.5 w-10 rounded-full {mode.id === 'dark' ? 'bg-white/20' : 'bg-[#d1d5db]'}"></div>
-                    <div class="h-1.5 w-7 rounded-full {mode.id === 'dark' ? 'bg-white/15' : 'bg-[#e5e7eb]'}"></div>
-                  </div>
-                  <div class="flex-1 p-2 space-y-1.5">
-                    <div class="h-1.5 w-12 rounded-full {mode.id === 'dark' ? 'bg-white/50' : 'bg-[#111111]/80'}"></div>
-                    <div class="h-3 w-full rounded-[4px] {mode.id === 'dark' ? 'bg-white/10' : 'bg-[#f3f4f6]'}"></div>
-                    <div class="h-3 w-full rounded-[4px] {mode.id === 'dark' ? 'bg-white/10' : 'bg-[#f3f4f6]'}"></div>
-                  </div>
-                </div>
-                <div class="flex items-center justify-between px-0.5">
-                  <div class="flex items-center gap-1.5">
-                    <Icon size={14} class="text-[var(--text-primary)]" />
-                    <span class="text-[13px] font-semibold text-[var(--text-primary)]">{mode.label}</span>
-                  </div>
-                  {#if selected}
-                    <span class="w-4.5 h-4.5 rounded-full bg-[#111111] dark:bg-white text-white dark:text-[#111111] inline-flex items-center justify-center">
-                      <Check size={10.5} strokeWidth={3} />
-                    </span>
-                  {/if}
-                </div>
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <!-- Accent Color Swatches -->
-        <div class="space-y-2.5">
-          <div class="px-1 text-[11.5px] font-semibold text-[var(--text-muted)]">主题强调色</div>
-          <div class="rounded-[16px] p-4 bg-[var(--bg-surface)] border border-[var(--border-subtle)] grid grid-cols-3 gap-2.5">
-            {#each accents as a (a.id)}
-              {@const selected = draft.accentColor === a.id}
-              <Button
-                variant="outline"
-                size="default"
-                onclick={() => {
-                  draft.accentColor = a.id;
-                  savePreferences();
-                }}
-                class="px-3.5 py-2.5 h-auto rounded-[12px] justify-between {selected
-                  ? 'border-[#111111] dark:border-white ring-2 ring-[var(--ring-focus)] bg-[var(--bg-sidebar)] font-semibold'
-                  : 'text-[var(--text-secondary)]'}"
-              >
-                <span class="flex items-center gap-2.5">
-                  <span class="w-4 h-4 rounded-full shadow-inner ring-1 ring-black/10" style="background-color: {a.color}"></span>
-                  <span>{a.label}</span>
-                </span>
-                {#if selected}
-                  <Check size={13.5} strokeWidth={2.5} class="text-[var(--text-primary)]" />
-                {/if}
+        <AppearancePane bind:theme={draft.theme} bind:accent={draft.accentColor} bind:look />
+        <details class="advanced-panel">
+          <summary>桌面与托盘<ChevronDown size={15} /></summary>
+          <div class="rows">
+            <div>托盘显示实时网速<Switch bind:checked={draft.showTraySpeed} ariaLabel="托盘显示实时网速" /></div>
+            <div>桌面悬浮球
+              <Button variant="outline" size="xs" onclick={() => handleToggleOrb(!draft.floatingOrbEnabled)}>
+                {draft.floatingOrbEnabled ? '隐藏悬浮球' : '开启悬浮球'}
               </Button>
-            {/each}
+            </div>
           </div>
-        </div>
+        </details>
       {:else if tab === 'categories'}
         <div class="rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)] overflow-hidden">
           {#each rules as rule (rule.id)}
@@ -1375,6 +1179,33 @@
             {/if}
           </div>
         </div>
+          <div class="p-5 space-y-4 border border-[var(--border-subtle)] rounded-xl">
+            <div class="flex items-center justify-between gap-3">
+              <span class="text-[13px] font-medium text-[var(--text-primary)]">应用内更新与 Minisign 签名校验</span>
+              <Select
+                size="xs"
+                class="w-[146px]"
+                value={draft.updater.channel}
+                onValueChange={(v) => (draft.updater.channel = v as typeof draft.updater.channel)}
+                options={[
+                  { value: 'stable', label: '稳定版 (stable)' },
+                  { value: 'beta', label: '测试版 (beta)' },
+                ]}
+              />
+            </div>
+            <Input type="url" bind:value={draft.updater.manifestUrl} placeholder="更新清单 URL（Veloce manifest JSON 或 GitHub Releases API）" class="h-8.5 text-[12px] font-mono" />
+            <Input type="text" bind:value={draft.updater.publicKey} placeholder="可选：Minisign 公钥（配置后强制验签防篡改）" class="h-8.5 text-[12px] font-mono" />
+            <div class="flex items-center gap-2">
+              <Button variant="outline" size="sm" disabled={checkingUpdate} onclick={handleCheckUpdate}>
+                {checkingUpdate ? '检查中…' : '检查更新'}
+              </Button>
+              {#if updateResult?.hasUpdate && updateResult.downloadUrl}
+                <Button variant="primary" size="sm" disabled={downloadingUpdate} onclick={handleDownloadUpdate}>
+                  {downloadingUpdate ? '下载验签中…' : `下载并校验 ${updateResult.latestVersion}`}
+                </Button>
+              {/if}
+            </div>
+          </div>
       {:else if tab === 'api'}
         <!-- Local REST API & Extension -->
         <div class="space-y-2">
@@ -1702,15 +1533,6 @@
           </div>
 
           <div class="p-6 space-y-4.5">
-            <div class="flex items-center justify-between">
-              <div>
-                <div class="text-[13px] font-medium text-[var(--text-primary)]">桌面悬浮进度球</div>
-                <div class="text-[11.5px] text-[var(--text-muted)]">置顶显示实时总下载速率与活跃任务数</div>
-              </div>
-              <Button variant="outline" size="sm" onclick={() => handleToggleOrb(!draft.floatingOrbEnabled)}>
-                {draft.floatingOrbEnabled ? '隐藏悬浮球' : '开启悬浮球'}
-              </Button>
-            </div>
             <div class="flex items-center justify-between gap-2 pt-1">
               <div class="text-[12px] text-[var(--text-secondary)] flex items-center gap-1.5 flex-wrap">
                 <span>系统协议关联：</span>
@@ -1728,48 +1550,44 @@
               </div>
             </div>
           </div>
-
-          <div class="p-6 space-y-4">
-            <div class="flex items-center justify-between gap-3">
-              <span class="text-[13px] font-medium text-[var(--text-primary)]">应用内更新与 Minisign 签名校验</span>
-              <Select
-                size="xs"
-                class="w-[146px]"
-                value={draft.updater.channel}
-                onValueChange={(v) => (draft.updater.channel = v as typeof draft.updater.channel)}
-                options={[
-                  { value: 'stable', label: '稳定版 (stable)' },
-                  { value: 'beta', label: '测试版 (beta)' },
-                ]}
-              />
-            </div>
-            <Input type="url" bind:value={draft.updater.manifestUrl} placeholder="更新清单 URL（Veloce manifest JSON 或 GitHub Releases API）" class="h-8.5 text-[12px] font-mono" />
-            <Input type="text" bind:value={draft.updater.publicKey} placeholder="可选：Minisign 公钥（配置后强制验签防篡改）" class="h-8.5 text-[12px] font-mono" />
-            <div class="flex items-center gap-2">
-              <Button variant="outline" size="sm" disabled={checkingUpdate} onclick={handleCheckUpdate}>
-                {checkingUpdate ? '检查中…' : '检查更新'}
-              </Button>
-              {#if updateResult?.hasUpdate && updateResult.downloadUrl}
-                <Button variant="primary" size="sm" disabled={downloadingUpdate} onclick={handleDownloadUpdate}>
-                  {downloadingUpdate ? '下载验签中…' : `下载并校验 ${updateResult.latestVersion}`}
-                </Button>
-              {/if}
-            </div>
-          </div>
         </div>
       {/if}
     </div>
 
-    {#if tab === 'general' || tab === 'network' || tab === 'api' || tab === 'bt' || tab === 'appearance'}
-      <Separator />
-      <div class="px-8 py-4 shrink-0 flex justify-end gap-2.5 bg-[var(--bg-sidebar)]/60">
-        <Button variant="outline" size="sm" onclick={onClose}>
-          关闭
-        </Button>
-        <Button variant="primary" size="sm" onclick={savePreferences}>
-          保存更改
-        </Button>
-      </div>
-    {/if}
+    <div class="px-7 py-4 border-t border-[var(--border-subtle)] flex justify-end items-center gap-2.5">
+      {#if tab === 'appearance' && previewing}
+        <span class="mr-auto text-[12px] text-[var(--text-secondary)]">即时预览，保存后保留更改</span>
+      {/if}
+      <Button variant="ghost" size="sm" onclick={onClose}>关闭</Button>
+      <Button variant="primary" size="sm" disabled={saving} onclick={savePreferences}>
+        {saving ? '保存中…' : '保存更改'}
+      </Button>
+    </div>
   </div>
 </Dialog>
+
+<style>
+  .settings-rail {
+    display:flex; flex-direction:column; width:194px; padding:22px 12px 18px;
+    background:var(--bg-sidebar); border-right:1px solid var(--border-subtle);
+  }
+  .nav-item, .advanced-panel summary {
+    display:flex; align-items:center; gap:11px; cursor:pointer; color:var(--text-nav);
+    width:100%; font-size:1rem; font-weight:500; padding:0 12px; min-height:40px;
+    border-radius:10px; margin-bottom:3px; transition:background .15s;
+  }
+  .nav-item:hover, .advanced-panel summary:hover {background: var(--bg-nav-active)}
+  .nav-item[aria-current] {color:var(--accent-ink); background:var(--bg-nav-active); font-weight:700}
+  .advanced-panel {border-top:1px solid var(--border-subtle); padding-top:12px}
+  .advanced-panel summary {justify-content:space-between; color:var(--text-secondary); padding:0 6px}
+  .advanced-panel[open] summary :global(svg) {transform:rotate(180deg)}
+  .rows {display:flex; flex-direction:column}
+  .rows > div {min-height:55px; display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:1rem}
+  .rows > div + div {border-top:1px solid var(--border-subtle)}
+  @media (max-height: 645px) {
+    .nav-item {min-height:34px; margin-bottom:1px}
+    .settings-rail {padding-block:12px}
+    .rows > div {min-height:49px}
+  }
+  .rows small {display:block; color:var(--text-secondary); font-size:.88rem; padding-top:3px}
+</style>

@@ -1,3 +1,7 @@
+import type { UiAppearance } from './appearance.svelte';
+
+export type SettingsTab = 'general' | 'appearance' | 'network' | 'api' | 'vault' | 'bt' | 'schedule' | 'categories' | 'diagnostics';
+
 export type TaskProtocol = 'http' | 'hls' | 'dash' | 'bt';
 
 export type TaskStatus =
@@ -34,7 +38,7 @@ export interface TaskView {
   speedLimitBps: number;
   etag: string | null;
   lastModified: string | null;
-  headers: Record<string, string>;
+  headers?: Record<string, string>;
   referer: string | null;
   resumable: boolean;
   checksumSha256: string | null;
@@ -247,7 +251,8 @@ export interface Preferences {
   autoCategorize: boolean;
   verifyChunkSha256: boolean;
   theme: 'dark' | 'light' | 'system' | string;
-  accentColor: 'indigo' | 'emerald' | 'cyan' | 'amber' | 'rose' | 'zinc' | string;
+  accentColor: string;
+  appearance?: UiAppearance | null;
   userAgent: string;
   closeBehavior: CloseBehavior;
   lightweightMode: boolean;

@@ -146,6 +146,7 @@ pub struct TaskRecord {
     pub speed_limit_bps: u64,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    #[serde(skip, default)]
     pub headers: HashMap<String, String>,
     pub referer: Option<String>,
     pub resumable: bool,
@@ -578,6 +579,14 @@ pub struct ExtensionHandoffResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UiAppearance {
+    pub density: String,
+    pub font_scale: String,
+    pub surface_style: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Preferences {
     pub default_download_dir: String,
     pub max_concurrent_tasks: u32,
@@ -587,6 +596,8 @@ pub struct Preferences {
     pub verify_chunk_sha256: bool,
     pub theme: String,
     pub accent_color: String,
+    #[serde(default)]
+    pub appearance: Option<UiAppearance>,
     pub user_agent: String,
     #[serde(default)]
     pub close_behavior: CloseBehavior,

@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS extension_storage (
 "#;
 
 pub struct Database {
+    cipher: Option<crate::vault::HeaderCipher>,
     conn: Mutex<Connection>,
 }
 
@@ -139,12 +140,44 @@ impl Database {
         conn.execute_batch(SCHEMA_V1)?;
         ensure_tasks_metadata_column(&conn)?;
 
+        let cipher = crate::vault::HeaderCipher::open(path.parent().unwrap_or(Path::new(".")))?;
+        // Upgrade legacy rows atomically before any snapshots or workers can read them.
+        let legacy = {
+            let mut stmt = conn.prepare(
+                "SELECT id, headers_json FROM tasks WHERE headers_json <> '{}' AND headers_json NOT LIKE 'enc:v1:%'"
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !legacy.is_empty() {
+            conn.pragma_update(None, "secure_delete", true)?;
+            let tx = conn.unchecked_transaction()?;
+            for (id, json) in legacy {
+                let _: HashMap<String, String> = serde_json::from_str(&json)?;
+                tx.execute("UPDATE tasks SET headers_json=?1 WHERE id=?2",
+                    params![cipher.seal(&id, &json)?, id])?;
+            }
+            tx.commit()?;
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
         let db = Self {
+            cipher: Some(cipher),
             conn: Mutex::new(conn),
         };
         db.seed_default_categories_if_empty()?;
         db.reconcile_fs_intents()?;
         Ok(db)
+    }
+
+    /// CLI inspection never runs migrations, reconciles files, or opens the vault.
+    pub fn open_read_only(path: &Path) -> VeloceResult<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { conn: Mutex::new(conn), cipher: None })
+    }
+
+    fn encode_headers(&self, task: &TaskRecord) -> VeloceResult<String> {
+        let cipher = self.cipher.as_ref().ok_or_else(|| VeloceError::InvalidState("只读数据库".into()))?;
+        cipher.seal(&task.id, &serde_json::to_string(&task.headers)?)
     }
 
     fn lock(&self) -> VeloceResult<std::sync::MutexGuard<'_, Connection>> {
@@ -256,7 +289,7 @@ impl Database {
 
     pub fn insert_task(&self, task: &TaskRecord) -> VeloceResult<()> {
         let conn = self.lock()?;
-        let headers_json = serde_json::to_string(&task.headers)?;
+        let headers_json = self.encode_headers(task)?;
         conn.execute(
             "INSERT INTO tasks (
                 id, protocol, status, url, resolved_url, filename, save_dir, temp_path,
@@ -302,7 +335,7 @@ impl Database {
 
     pub fn update_task(&self, task: &TaskRecord) -> VeloceResult<()> {
         let conn = self.lock()?;
-        let headers_json = serde_json::to_string(&task.headers)?;
+        let headers_json = self.encode_headers(task)?;
         conn.execute(
             "UPDATE tasks SET
                 status = ?2,
@@ -391,7 +424,7 @@ impl Database {
              FROM tasks WHERE id = ?1",
         )?;
         let res = stmt
-            .query_row(params![task_id], row_to_task)
+            .query_row(params![task_id], |r| row_to_task(r, self.cipher.as_ref()))
             .optional()?;
         Ok(res)
     }
@@ -412,7 +445,7 @@ impl Database {
                     ELSE 4 END,
                created_at DESC",
         )?;
-        let rows = stmt.query_map([], row_to_task)?;
+        let rows = stmt.query_map([], |r| row_to_task(r, self.cipher.as_ref()))?;
         let mut tasks = Vec::new();
         for row in rows {
             tasks.push(row?);
@@ -556,31 +589,15 @@ impl Database {
                 |r| r.get(0),
             )
             .optional()?;
+        if self.cipher.is_none() {
+            return Ok(raw.map(|json| serde_json::from_str(&json)).transpose()?.unwrap_or_else(default_preferences));
+        }
         if let Some(json) = raw {
             if let Ok(mut prefs) = serde_json::from_str::<Preferences>(&json) {
                 let mut changed = false;
                 if prefs.api.token.trim().is_empty() {
                     prefs.api.token = crate::types::generate_api_token();
                     changed = true;
-                }
-                let theme_migrated: Option<String> = conn
-                    .query_row(
-                        "SELECT value FROM schema_meta WHERE key = 'ui_theme_v2_migrated'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if theme_migrated.is_none() {
-                    if prefs.theme == "dark" && prefs.accent_color == "indigo" {
-                        prefs.theme = "light".to_string();
-                        prefs.accent_color = "blue".to_string();
-                        changed = true;
-                    }
-                    conn.execute(
-                        "INSERT INTO schema_meta (key, value) VALUES ('ui_theme_v2_migrated', '1')
-                         ON CONFLICT(key) DO UPDATE SET value = '1'",
-                        [],
-                    )?;
                 }
                 if changed {
                     drop(conn);
@@ -590,11 +607,6 @@ impl Database {
             }
         }
         let defaults = default_preferences();
-        conn.execute(
-            "INSERT INTO schema_meta (key, value) VALUES ('ui_theme_v2_migrated', '1')
-             ON CONFLICT(key) DO UPDATE SET value = '1'",
-            [],
-        )?;
         drop(conn);
         self.save_preferences(&defaults)?;
         Ok(defaults)
@@ -956,9 +968,18 @@ fn row_to_vault_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<VaultAccoun
     })
 }
 
-fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRecord> {
+fn row_to_task(row: &rusqlite::Row<'_>, cipher: Option<&crate::vault::HeaderCipher>) -> rusqlite::Result<TaskRecord> {
     let headers_str: String = row.get(14)?;
-    let headers: HashMap<String, String> = serde_json::from_str(&headers_str).unwrap_or_default();
+    let headers = match cipher {
+        Some(cipher) if headers_str != "{}" => {
+            let json = cipher.unseal(&row.get::<_, String>(0)?, &headers_str)
+                .and_then(|s| Ok(serde_json::from_str(&s)?));
+            json.map_err(|err| rusqlite::Error::FromSqlConversionFailure(
+                14, rusqlite::types::Type::Text, Box::new(err)
+            ))?
+        }
+        _ => HashMap::new(),
+    };
     Ok(TaskRecord {
         id: row.get(0)?,
         protocol: TaskProtocol::from_db(&row.get::<_, String>(1)?),

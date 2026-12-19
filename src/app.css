@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: "Sarasa UI SC", "Sarasa Gothic SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
@@ -45,93 +46,10 @@
   --list-gap: 14px;
 }
 
-/* Font Scale Presets */
-:root[data-font-scale="sm"] {
-  font-size: 14.5px;
-}
-:root[data-font-scale="md"] {
-  font-size: 16px;
-}
-:root[data-font-scale="lg"] {
-  font-size: 17.5px;
-}
-
-:root.dark {
-  --accent: #f8fafc;
-  --accent-hover: #e2e8f0;
-  --accent-fg: #111111;
-  --accent-soft: rgba(255, 255, 255, 0.11);
-  --accent-border: rgba(255, 255, 255, 0.22);
-  --accent-glow: rgba(255, 255, 255, 0.28);
-}
-
-:root[data-accent="zinc"] {
-  --accent: #111111;
-  --accent-hover: #262626;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(17, 17, 17, 0.065);
-  --accent-border: rgba(17, 17, 17, 0.18);
-  --accent-glow: rgba(17, 17, 17, 0.22);
-}
-
-:root.dark[data-accent="zinc"] {
-  --accent: #f8fafc;
-  --accent-hover: #e2e8f0;
-  --accent-fg: #111111;
-  --accent-soft: rgba(255, 255, 255, 0.11);
-  --accent-border: rgba(255, 255, 255, 0.22);
-  --accent-glow: rgba(255, 255, 255, 0.28);
-}
-
-:root[data-accent="blue"] {
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(37, 99, 235, 0.1);
-  --accent-border: rgba(37, 99, 235, 0.34);
-  --accent-glow: rgba(37, 99, 235, 0.32);
-}
-
-:root[data-accent="indigo"] {
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(79, 70, 229, 0.11);
-  --accent-border: rgba(79, 70, 229, 0.34);
-  --accent-glow: rgba(79, 70, 229, 0.32);
-}
-:root[data-accent="emerald"] {
-  --accent: #059669;
-  --accent-hover: #047857;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(5, 150, 105, 0.11);
-  --accent-border: rgba(5, 150, 105, 0.34);
-  --accent-glow: rgba(5, 150, 105, 0.32);
-}
-:root[data-accent="cyan"] {
-  --accent: #0891b2;
-  --accent-hover: #0e7490;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(8, 145, 178, 0.11);
-  --accent-border: rgba(8, 145, 178, 0.34);
-  --accent-glow: rgba(8, 145, 178, 0.32);
-}
-:root[data-accent="amber"] {
-  --accent: #d97706;
-  --accent-hover: #b45309;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(217, 119, 6, 0.12);
-  --accent-border: rgba(217, 119, 6, 0.36);
-  --accent-glow: rgba(217, 119, 6, 0.32);
-}
-:root[data-accent="rose"] {
-  --accent: #e11d48;
-  --accent-hover: #be123c;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(225, 29, 72, 0.11);
-  --accent-border: rgba(225, 29, 72, 0.34);
-  --accent-glow: rgba(225, 29, 72, 0.32);
-}
+/* Keep the original 13px layout as the center of the type scale. */
+:root { --type-size: 13px; --type-scale: 1; }
+:root[data-font-scale="sm"] { --type-size: 12px; --type-scale: .923; }
+:root[data-font-scale="lg"] { --type-size: 14.5px; --type-scale: 1.115; }
 
 /* Obsidian Dark Theme (Linear / Raycast aesthetic) */
 :root.dark {
@@ -205,13 +123,38 @@
   --scrollbar-thumb-hover: rgba(15, 23, 42, 0.24);
 }
 
-:root:not(.dark)[data-accent="zinc"] {
-  --accent: #111111;
-  --accent-hover: #262626;
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(17, 17, 17, 0.065);
-  --accent-border: rgba(17, 17, 17, 0.18);
-  --accent-glow: rgba(17, 17, 17, 0.22);
+:root.dark {
+  --accent: #f8fafc;
+  --accent-fg: #111;
+  --accent-hover: #e2e8f0;
+  --bg-nav-active: #ffffff12;
+  --accent-soft: #ffffff1a;
+  --accent-border: #ffffff36;
+  --accent-glow: #ffffff33;
+  --ring-focus: #ffffff36;
+}
+:root { --accent-ink: var(--accent); }
+:root[data-accent="blue"] { --tone:#2563eb; --bright:#8cb8ff; }
+:root[data-accent="indigo"] { --tone:#5747d9; --bright:#b1a5ff; }
+:root[data-accent="emerald"] { --tone:#047857; --bright:#57dfad; }
+:root[data-accent="cyan"] { --tone:#087990; --bright:#63d7ea; }
+:root[data-accent="amber"] { --tone:#b45309; --bright:#ffbb64; }
+:root[data-accent="rose"] { --tone:#cf2851; --bright:#ff92ae; }
+:root[data-accent]:not([data-accent="zinc"]) {
+  --accent: var(--tone, #111);
+  --accent-ink: var(--accent);
+  --accent-fg: white;
+  --accent-hover: color-mix(in srgb, var(--accent), black 14%);
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 24%, transparent);
+  --bg-nav-active: var(--accent-soft);
+  --ring-focus: var(--accent-glow);
+}
+:root.dark[data-accent]:not([data-accent="zinc"]) {
+  --accent: var(--bright, #f8fafc);
+  --accent-fg: #10131b;
+  --accent-hover: color-mix(in srgb, var(--accent), white 12%);
 }
 
 /* Glass Surface Material Mode */
@@ -231,26 +174,65 @@
   --bg-elevated: rgba(20, 24, 34, 0.88);
 }
 
-:root[data-surface="glass"] body {
+[data-surface="glass"] .app-shell, [data-surface="glass"] .bits-dialog-content {
   background-image:
-    radial-gradient(circle at 12% 14%, var(--accent-soft), transparent 42%),
-    radial-gradient(circle at 88% 82%, rgba(99, 102, 241, 0.06), transparent 46%);
+    radial-gradient(ellipse at 5% 0%, var(--accent-soft), transparent 60%),
+    radial-gradient(ellipse at 90% 96%, #718cd823, transparent 61%);
+}
+[data-surface="glass"] aside,
+[data-surface="glass"] .veloce-card-surface,
+[data-surface="glass"] .bits-dialog-content {
+  backdrop-filter: blur(20px) saturate(145%);
 }
 
-:root[data-surface="glass"] aside,
-:root[data-surface="glass"] .veloce-card-surface,
-:root[data-surface="glass"] .bits-dialog-content {
-  backdrop-filter: blur(18px) saturate(140%);
+/* Let Sonner own vertical stacking. Animate horizontal travel independently. */
+[data-sonner-toaster] [data-sonner-toast][data-styled=true] {
+  --notice-color: var(--accent-ink);
+  pointer-events: auto;
+  width: min(292px, 90vw) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 1rem !important;
+  color: var(--text-primary) !important;
+  background: var(--bg-elevated) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 16px !important;
+  box-shadow: 0 14px 40px -12px #0a122c30, 0 2px 7px #0a122c0c !important;
+  padding: 11px 42px 11px 14px !important;
+  gap: 12px !important;
+  backdrop-filter: blur(22px);
 }
-
-/* Clean Top-Right Sonner Toast Polish */
-[data-sonner-toaster] [data-sonner-toast] {
-  font-family: "Sarasa UI SC", "Sarasa Gothic SC", sans-serif !important;
-  border-radius: 14px !important;
-  padding: 12px 16px !important;
-  font-size: 12.5px !important;
-  box-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.16), 0 2px 8px -2px rgba(15, 23, 42, 0.06) !important;
-  border: 1px solid var(--border-subtle) !important;
+[data-sonner-toaster] [data-sonner-toast][data-styled=true][data-type=error] { --notice-color: var(--danger); }
+[data-sonner-toast] [data-icon] {
+  width: 30px !important; height: 30px !important; margin: 0 !important; flex-shrink: 0;
+  display: grid !important; place-items: center;
+  color: var(--notice-color); border-radius: 50%;
+  background: color-mix(in srgb, var(--notice-color) 10%, transparent);
+}
+[data-sonner-toast] [data-icon] svg {margin:0 !important}
+[data-sonner-toast] [data-title] {font-weight:600 !important; line-height:1.55; overflow-wrap:anywhere}
+[data-sonner-toast] [data-close-button] {
+  left:auto !important; right:12px !important; top:50% !important;
+  transform:translateY(-50%) !important; border:none !important;
+  background:transparent !important; color:var(--text-secondary) !important;
+  width:24px !important; height:24px !important;
+}
+[data-sonner-toast] [data-close-button]:hover {background:var(--bg-pill) !important}
+@media (prefers-reduced-motion: no-preference) {
+  [data-sonner-toaster] [data-sonner-toast][data-mounted=true][data-removed=false] {
+    animation: notice-in 360ms cubic-bezier(.18,.85,.27,1) both;
+  }
+  [data-sonner-toaster] [data-sonner-toast][data-removed=true][data-swipe-out=false] {
+    --y: translateY(0) !important;
+    animation: notice-out 210ms ease-in both;
+  }
+}
+@keyframes notice-in {
+  from { translate: calc(100% + 40px) 0; opacity: 0; }
+  to { translate: 0 0; }
+}
+@keyframes notice-out {
+  from { translate: 0 0; opacity: 1; }
+  to { translate: calc(100% + 40px) 0; opacity: 0; }
 }
 
 html,
@@ -264,7 +246,7 @@ body,
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: "Sarasa UI SC", "Sarasa Gothic SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
-  font-size: 13px;
+  font-size: var(--type-size);
   line-height: 1.45;
   user-select: none;
   -webkit-font-smoothing: antialiased;

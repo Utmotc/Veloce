@@ -484,7 +484,15 @@ async fn run_http_candidate(
             let _ = std::fs::remove_file(old_part);
         }
 
-        let target_path = resolve_conflict_path(&save_dir, &task.filename);
+        // Reserve the partial file before publishing its name to other download workers.
+        let target_path = loop {
+            let target = resolve_conflict_path(&save_dir, &task.filename);
+            match OpenOptions::new().write(true).create_new(true).open(part_path_for(&target)) {
+                Ok(_) => break target,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
         if let Some(name) = target_path.file_name().and_then(|s| s.to_str()) {
             task.filename = name.to_string();
         }

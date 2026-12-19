@@ -1,5 +1,6 @@
 param(
-    [string]$Version = "0.1.0",
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$')]
+    [string]$Version = "0.1.1",
     [string]$TargetDir = "$env:LOCALAPPDATA\veloce-target\release"
 )
 
@@ -17,15 +18,15 @@ if (-not (Test-Path $DesktopExe)) {
     throw "Missing release binary: $DesktopExe"
 }
 
-if (Test-Path $StageDir) {
-    Remove-Item -Recurse -Force $StageDir
+if (!(Test-Path -LiteralPath $CliExe)) { throw "Missing release binary: $CliExe" }
+# A previously launched portable build may already contain user data.
+if (Test-Path -LiteralPath $StageDir) {
+    $StageDir = Join-Path $OutDir ("Veloce-$Version-win64-portable-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
 }
-New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+New-Item -ItemType Directory -Path $StageDir | Out-Null
 
 Copy-Item $DesktopExe (Join-Path $StageDir "Veloce.exe") -Force
-if (Test-Path $CliExe) {
-    Copy-Item $CliExe (Join-Path $StageDir "veloce-cli.exe") -Force
-}
+Copy-Item $CliExe (Join-Path $StageDir "veloce-cli.exe") -Force
 
 # Portable marker ensures config, SQLite DB, Vault, and logs stay beside Veloce.exe
 Set-Content -Path (Join-Path $StageDir "portable.flag") -Value "portable=true" -Encoding UTF8
@@ -35,10 +36,13 @@ if (Test-Path $ExtSrc) {
     Copy-Item $ExtSrc (Join-Path $StageDir "extensions") -Recurse -Force
 }
 
-if (Test-Path $ZipPath) {
-    Remove-Item -Force $ZipPath
+Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal -Force
+$NsisDir = Join-Path $TargetDir "bundle/nsis"
+if (Test-Path -LiteralPath $NsisDir) {
+    Get-ChildItem -LiteralPath $NsisDir -File -Filter "*_${Version}_*-setup.exe" | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $OutDir -Force
+    }
 }
-Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
 
 $Sums = @()
 Get-ChildItem -Path $OutDir -File | Where-Object { $_.Extension -in @(".zip", ".exe") } | Sort-Object Name | ForEach-Object {

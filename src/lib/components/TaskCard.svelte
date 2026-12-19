@@ -481,6 +481,7 @@
                         <Trash2 size={14} class="text-[var(--text-secondary)]" />
                         <span>仅删除记录</span>
                       </DropdownMenu.Item>
+                      {#if task.status === 'completed' && task.protocol !== 'bt'}
                       <DropdownMenu.Item
                         onSelect={() => onDelete(task, true)}
                         class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors text-[var(--danger)] data-[highlighted]:bg-[var(--danger-soft)]"
@@ -488,6 +489,7 @@
                         <Trash2 size={14} />
                         <span>删除并移入回收站</span>
                       </DropdownMenu.Item>
+                      {/if}
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>
@@ -608,6 +610,7 @@
         <span>仅删除记录</span>
       </ContextMenu.Item>
 
+      {#if task.status === 'completed' && task.protocol !== 'bt'}
       <ContextMenu.Item
         onSelect={() => onDelete(task, true)}
         class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors text-[var(--danger)] data-[highlighted]:bg-[var(--danger-soft)]"
@@ -615,6 +618,7 @@
         <Trash2 size={14} />
         <span>删除并移入回收站</span>
       </ContextMenu.Item>
+      {/if}
     </ContextMenu.Content>
   </ContextMenu.Portal>
 </ContextMenu.Root>

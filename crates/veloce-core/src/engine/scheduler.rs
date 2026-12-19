@@ -53,6 +53,7 @@ struct LiveTaskHandle {
 }
 
 pub struct VeloceEngine {
+    _writer_lock: std::fs::File,
     paths: AppPaths,
     db: Arc<Database>,
     vault: Arc<CredentialVault>,
@@ -80,6 +81,12 @@ impl VeloceEngine {
         paths: AppPaths,
         min_split_bytes: Option<u64>,
     ) -> VeloceResult<Arc<Self>> {
+        // Only one scheduler may recover and dispatch tasks in this data directory.
+        let writer = std::fs::OpenOptions::new().read(true).write(true).create(true)
+            .truncate(false).open(paths.data_dir.join("engine.lock"))?;
+        writer.try_lock().map_err(|e| VeloceError::InvalidState(format!(
+            "此数据目录已有下载引擎运行或无法加锁，请使用正在运行的本地服务 ({e})"
+        )))?;
         let db = Arc::new(Database::open(&paths.db_path)?);
         let vault = Arc::new(CredentialVault::open(Arc::clone(&db), &paths.data_dir)?);
         let extensions = Arc::new(ExtensionManager::new(
@@ -104,6 +111,7 @@ impl VeloceEngine {
         }
 
         let engine = Arc::new(Self {
+            _writer_lock: writer,
             paths,
             db,
             vault,
@@ -819,24 +827,39 @@ impl VeloceEngine {
             }
         }
 
-        // Remove temp `.vpart` file or `.veloce-media-*` cache directory
-        if let Some(ref temp) = task.temp_path {
-            let p = Path::new(temp);
-            if p.is_dir() {
-                let _ = std::fs::remove_dir_all(p);
-            } else if p.exists() {
-                let _ = std::fs::remove_file(p);
+        let dir = Path::new(&task.save_dir);
+        let final_path = dir.join(&task.filename);
+        let safe_name = validate_explicit_basename(&task.filename).is_ok_and(|s| s == task.filename);
+        if let Some(temp) = task.temp_path.as_deref() {
+            let path = Path::new(temp);
+            let media_cache = dir.join(format!(".veloce-media-{}", task.id));
+            if matches!(task.protocol, TaskProtocol::Hls | TaskProtocol::Dash)
+                && path == media_cache && path.is_dir() && !path.is_symlink()
+            {
+                std::fs::remove_dir_all(path)?;
+            } else if task.protocol == TaskProtocol::Http && safe_name
+                && path == crate::naming::part_path_for(&final_path) && path.is_file() && !path.is_symlink()
+            {
+                std::fs::remove_file(path)?;
             }
         }
 
-        if delete_files {
-            let final_path = Path::new(&task.save_dir).join(&task.filename);
-            if final_path.exists() {
-                if let Err(err) = trash::delete(&final_path) {
-                    warn!(error = %err, "Move to trash failed; falling back to direct removal");
-                    let _ = std::fs::remove_file(&final_path);
-                }
+        // An unfinished task has only a proposed output name, never ownership of that file.
+        if delete_files && task.status == TaskStatus::Completed {
+            if !safe_name || task.protocol == TaskProtocol::Bt || task.completed_at.is_none() {
+                return Err(VeloceError::InvalidState("无法确认文件归属，请仅移除记录".into()));
             }
+            let meta = std::fs::symlink_metadata(&final_path)?;
+            let changed = meta.modified().ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .zip(task.completed_at)
+                .is_some_and(|(m, done)| m.as_millis() as i64 > done + 2000);
+            if !meta.is_file() || task.total_bytes != Some(meta.len()) || changed {
+                return Err(VeloceError::InvalidState("文件已变化，请核对后手动处理".into()));
+            }
+            trash::delete(&final_path).map_err(|e| {
+                VeloceError::InvalidState(format!("无法移入回收站，已保留任务记录：{e}"))
+            })?;
         }
 
         self.db.delete_task(task_id)?;

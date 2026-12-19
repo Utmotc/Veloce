@@ -49,20 +49,19 @@ export function applyAppearanceToDom(a: UiAppearance) {
   root.setAttribute('data-surface', a.surfaceStyle);
 }
 
-let state = $state<UiAppearance>(loadInitial());
-applyAppearanceToDom(state);
-
-export const uiAppearance = {
-  get current(): UiAppearance {
-    return state;
-  },
-  update(patch: Partial<UiAppearance>) {
-    state = { ...state, ...patch };
-    applyAppearanceToDom(state);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage quota errors
-    }
-  },
+export const initialAppearance = loadInitial();
+export type AppearancePreview = {
+  theme: string;
+  accentColor: string;
+  appearance: UiAppearance;
 };
+
+export const accents = [
+  { id: 'zinc', label: '默认黑白', color: '#171717' },
+  { id: 'blue', label: '晴空蓝', color: '#2563eb' },
+  { id: 'indigo', label: '靛紫', color: '#5747d9' },
+  { id: 'emerald', label: '松石绿', color: '#047857' },
+  { id: 'cyan', label: '湖青', color: '#087990' },
+  { id: 'amber', label: '琥珀橙', color: '#b45309' },
+  { id: 'rose', label: '玫瑰红', color: '#cf2851' },
+] as const;
