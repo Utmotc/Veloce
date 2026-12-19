@@ -2464,4 +2464,126 @@ mod tests {
 
         srv.abort();
     }
+
+    #[tokio::test]
+    async fn update_download_abandons_stalled_mirror_then_verifies_sha256() {
+        use crate::updater::download_and_verify_update_with_progress;
+        use serde_json::json;
+
+        async fn stalled() -> Response {
+            use futures_util::StreamExt as _;
+            let stream = futures_util::stream::once(async {
+                Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(
+                    b"partial-before-stall",
+                ))
+            })
+            .chain(futures_util::stream::pending());
+            Response::builder()
+                .status(StatusCode::OK)
+                .body(Body::from_stream(stream))
+                .expect("stall response")
+        }
+
+        async fn good(State(data): State<Arc<Vec<u8>>>) -> Response {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_LENGTH, data.len().to_string())
+                .body(Body::from(data.as_ref().clone()))
+                .expect("good response")
+        }
+
+        let app = Router::new()
+            .route("/stall/{*path}", get(stalled))
+            .route("/good/{*path}", get(good))
+            .with_state(Arc::new(
+                json!({"ok": true}).to_string().repeat(2048).into_bytes(),
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind update mock");
+        let addr = listener.local_addr().expect("update mock addr");
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+        let github_url = "https://github.com/Utmotc/Veloce/releases/download/v0.10.0/Veloce_0.10.0_x64-setup.exe";
+        let mirror_cfg = GithubMirrorConfig {
+            enabled: true,
+            pinned_mirror_id: None,
+            mirrors: vec![
+                GithubMirrorEntry {
+                    id: "stall".into(),
+                    name: "stall".into(),
+                    prefix: format!("{base}/stall/"),
+                    enabled: true,
+                },
+                GithubMirrorEntry {
+                    id: "good".into(),
+                    name: "good".into(),
+                    prefix: format!("{base}/good/"),
+                    enabled: true,
+                },
+            ],
+        };
+        let payload = json!({"ok": true}).to_string().repeat(2048).into_bytes();
+        let expected_sha = hex::encode(Sha256::digest(&payload));
+        let check = UpdateCheckResult {
+            current_version: "0.9.3".into(),
+            latest_version: Some("0.10.0".into()),
+            has_update: true,
+            channel: "stable".into(),
+            notes: String::new(),
+            download_url: Some(github_url.to_string()),
+            sha256: Some(expected_sha),
+            minisig: None,
+        };
+        let tmp = TempDir::new().expect("tempdir");
+        let client = reqwest::Client::builder().no_proxy().build().expect("client");
+        let mut saw_verifying = false;
+        let started = std::time::Instant::now();
+        let path = download_and_verify_update_with_progress(
+            &client,
+            tmp.path(),
+            &check,
+            &UpdaterConfig::default(),
+            &mirror_cfg,
+            &[],
+            |ev| {
+                if ev.stage == "verifying" {
+                    saw_verifying = true;
+                }
+            },
+        )
+        .await
+        .expect("stalled mirror should fall back to the healthy mirror");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "stalled mirror must be abandoned by the idle timeout"
+        );
+        assert!(saw_verifying);
+        assert_eq!(std::fs::read(&path).expect("read verified update"), payload);
+
+        // A corrupted payload must never be accepted even after a successful download.
+        let bad_check = UpdateCheckResult {
+            download_url: Some(format!("{base}/good/update.exe")),
+            sha256: Some("0".repeat(64)),
+            ..check
+        };
+        let bad_tmp = TempDir::new().expect("bad checksum tempdir");
+        let err = download_and_verify_update_with_progress(
+            &client,
+            bad_tmp.path(),
+            &bad_check,
+            &UpdaterConfig::default(),
+            &mirror_cfg,
+            &[],
+            |_| {},
+        )
+        .await
+        .expect_err("checksum mismatch must fail");
+        assert!(err.to_string().contains("SHA-256"), "{err}");
+        assert!(!bad_tmp.path().join("updates").join("Veloce-0.10.0-update.exe").exists());
+
+        srv.abort();
+    }
 }

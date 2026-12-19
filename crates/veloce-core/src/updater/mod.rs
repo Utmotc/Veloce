@@ -21,6 +21,11 @@ pub const DEFAULT_UPDATE_MANIFEST_URL: &str =
 
 const MANIFEST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(12);
 const UPDATE_ASSET_HEADERS_TIMEOUT: Duration = Duration::from_secs(12);
+const UPDATE_ASSET_IDLE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(250)
+} else {
+    Duration::from_secs(20)
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedVersion {
@@ -566,7 +571,20 @@ where
         let mut file = std::fs::File::create(&tmp_path)?;
         let mut stream = resp.bytes_stream();
         let mut err_opt = None;
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let next_chunk = match tokio::time::timeout(UPDATE_ASSET_IDLE_TIMEOUT, stream.next()).await
+            {
+                Ok(next) => next,
+                Err(_) => {
+                    err_opt = Some(format!(
+                        "{url}: 更新包下载超时（节点长时间无数据），自动切换下一节点"
+                    ));
+                    break;
+                }
+            };
+            let Some(chunk) = next_chunk else {
+                break;
+            };
             match chunk {
                 Ok(b) => {
                     if let Err(e) = file.write_all(&b) {
