@@ -27,24 +27,26 @@
 </script>
 
 {#if mode === 'percent'}
-  <NumberFlow
-    value={Math.max(0, Math.min(100, Math.round(percent)))}
-    suffix="%"
-    format={{ maximumFractionDigits: 0 }}
-    transformTiming={{ duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
-    spinTiming={{ duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
-    class="tabular-nums {className}"
-  />
+  <span class="inline-flex items-center justify-center leading-none tabular-nums {className}">
+    <NumberFlow
+      value={Math.max(0, Math.min(100, Math.round(percent)))}
+      suffix="%"
+      format={{ maximumFractionDigits: 0 }}
+      transformTiming={{ duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
+      spinTiming={{ duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
+    />
+  </span>
 {:else}
-  <NumberFlow
-    value={speedParts.value}
-    suffix={speedParts.suffix}
-    format={{
-      minimumFractionDigits: speedParts.digits,
-      maximumFractionDigits: speedParts.digits,
-    }}
-    transformTiming={{ duration: 450, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
-    spinTiming={{ duration: 450, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
-    class="tabular-nums {className}"
-  />
+  <span class="inline-flex items-center justify-center leading-none tabular-nums {className}">
+    <NumberFlow
+      value={speedParts.value}
+      suffix={speedParts.suffix}
+      format={{
+        minimumFractionDigits: speedParts.digits,
+        maximumFractionDigits: speedParts.digits,
+      }}
+      transformTiming={{ duration: 450, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
+      spinTiming={{ duration: 450, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }}
+    />
+  </span>
 {/if}

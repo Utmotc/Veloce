@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/icons/Veloce_light.png" />
     <title>Veloce</title>
+    <script>
+      if (location.hash === '#floating-orb') {
+        document.documentElement.classList.add('floating-orb-window');
+      } else if (location.hash === '#context-menu') {
+        document.documentElement.classList.add('context-menu-window');
+      } else if (location.hash === '#handoff') {
+        document.documentElement.classList.add('handoff-window');
+      }
+    </script>
   </head>
   <body class="antialiased selection:bg-[var(--accent-soft)] selection:text-[var(--text-primary)]">
     <div id="app"></div>

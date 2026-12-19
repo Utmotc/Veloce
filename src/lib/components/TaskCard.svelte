@@ -153,6 +153,7 @@
 
   async function copyUrl() {
     try {
+      await api.ignoreClipboardUrl(task.url);
       await navigator.clipboard.writeText(task.url);
       onNotify?.('已复制下载链接');
     } catch {
@@ -198,15 +199,15 @@
           </div>
 
           {#if isRunning}
-            <div class="mt-2.5 leading-none tabular-nums">
+            <div class="mt-3.5 leading-none tabular-nums flex items-center justify-center">
               {#if task.totalBytes}
                 <SpeedNumber
                   percent={progress}
                   mode="percent"
-                  class="text-[12.5px] font-bold text-[var(--text-primary)]"
+                  class="text-[12.5px] font-bold text-[var(--text-primary)] leading-none"
                 />
               {:else}
-                <span class="text-[11px] font-semibold text-[var(--text-secondary)]">进行中</span>
+                <span class="text-[11px] font-semibold text-[var(--text-secondary)] leading-none">进行中</span>
               {/if}
             </div>
           {/if}
@@ -395,18 +396,20 @@
                     打开
                   </Button>
                 {:else}
-                  {#if isMedia}
-                    <Tooltip text="播放文件">
-                      <Button
-                        variant="outline"
-                        size="icon-sm"
-                        onclick={() => onOpenFile(task)}
-                        ariaLabel="播放文件"
-                      >
+                  <Tooltip text={isMedia ? '播放文件' : '打开文件'}>
+                    <Button
+                      variant="outline"
+                      size="icon-sm"
+                      onclick={() => onOpenFile(task)}
+                      ariaLabel="打开文件"
+                    >
+                      {#if isMedia}
                         <Play size={12.5} fill="currentColor" class="ml-0.5" />
-                      </Button>
-                    </Tooltip>
-                  {/if}
+                      {:else}
+                        <ExternalLink size={13} />
+                      {/if}
+                    </Button>
+                  </Tooltip>
                   <Tooltip text="在文件夹中定位">
                     <Button
                       variant="outline"
@@ -420,68 +423,83 @@
                 {/if}
               {/if}
 
-              <!-- ⋮ Three-Dot Action Menu (bits-ui DropdownMenu) on non-running cards -->
-              {#if !isRunning}
-                <DropdownMenu.Root>
-                  <DropdownMenu.Trigger
-                    class="w-7 h-8 rounded-full inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-nav-active)] transition-colors cursor-pointer outline-none"
-                    aria-label="更多操作"
+              <!-- ⋮ Three-Dot Action Menu (bits-ui DropdownMenu) on ALL cards -->
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger
+                  class="w-7 h-8 rounded-full inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-nav-active)] transition-colors cursor-pointer outline-none"
+                  aria-label="更多操作"
+                >
+                  <MoreVertical size={15} />
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    sideOffset={8}
+                    align="end"
+                    class="bits-popover-content z-[85] min-w-[200px] rounded-[18px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] backdrop-blur-xl p-2 shadow-[0_18px_44px_-10px_rgba(15,23,42,0.22)] text-[12.5px] text-[var(--text-primary)] space-y-1 outline-none"
                   >
-                    <MoreVertical size={15} />
-                  </DropdownMenu.Trigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.Content
-                      sideOffset={8}
-                      align="end"
-                      class="bits-popover-content z-[85] min-w-[200px] rounded-2xl border border-black/[0.08] dark:border-white/[0.12] bg-[var(--bg-elevated)] p-2 shadow-[0_18px_44px_-10px_rgba(15,23,42,0.2)] text-[12.5px] text-[var(--text-primary)] space-y-1 outline-none"
+                    {#if isRunning || isQueued}
+                      <DropdownMenu.Item
+                        onSelect={() => onPause(task.id)}
+                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
+                      >
+                        <Pause size={14} class="text-[var(--text-secondary)]" />
+                        <span>暂停任务</span>
+                      </DropdownMenu.Item>
+                    {:else if isCompleted}
+                      <DropdownMenu.Item
+                        onSelect={() => onOpenFile(task)}
+                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
+                      >
+                        <ExternalLink size={14} class="text-[var(--text-secondary)]" />
+                        <span>打开文件</span>
+                      </DropdownMenu.Item>
+                    {:else if isPaused}
+                      <DropdownMenu.Item
+                        onSelect={() => onResume(task.id)}
+                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
+                      >
+                        <Play size={14} class="text-[var(--accent)]" />
+                        <span>继续下载</span>
+                      </DropdownMenu.Item>
+                    {:else if isFailed}
+                      <DropdownMenu.Item
+                        onSelect={() => onRetry(task.id)}
+                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
+                      >
+                        <RotateCcw size={14} class="text-[var(--accent)]" />
+                        <span>重试下载</span>
+                      </DropdownMenu.Item>
+                    {/if}
+                    <DropdownMenu.Item
+                      onSelect={() => onReveal(task)}
+                      class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
                     >
-                      {#if isCompleted}
-                        <DropdownMenu.Item
-                          onSelect={() => onOpenFile(task)}
-                          class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
-                        >
-                          <ExternalLink size={14} class="text-[var(--text-secondary)]" />
-                          <span>打开文件</span>
-                        </DropdownMenu.Item>
-                      {:else if isPaused}
-                        <DropdownMenu.Item
-                          onSelect={() => onResume(task.id)}
-                          class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
-                        >
-                          <Play size={14} class="text-[var(--accent)]" />
-                          <span>继续下载</span>
-                        </DropdownMenu.Item>
-                      {/if}
-                      <DropdownMenu.Item
-                        onSelect={() => onReveal(task)}
-                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
-                      >
-                        <Folder size={14} class="text-[var(--text-secondary)]" />
-                        <span>在文件夹中定位</span>
-                      </DropdownMenu.Item>
-                      <DropdownMenu.Item
-                        onSelect={() => onSelect(task.id)}
-                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
-                      >
-                        <Info size={14} class="text-[var(--text-secondary)]" />
-                        <span>查看任务详情</span>
-                      </DropdownMenu.Item>
-                      <DropdownMenu.Item
-                        onSelect={copyUrl}
-                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
-                      >
-                        <Copy size={14} class="text-[var(--text-secondary)]" />
-                        <span>复制下载链接</span>
-                      </DropdownMenu.Item>
-                      <DropdownMenu.Separator class="my-1.5 h-px bg-[var(--border-subtle)]" />
-                      <DropdownMenu.Item
-                        onSelect={() => onDelete(task, false)}
-                        class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
-                      >
-                        <Trash2 size={14} class="text-[var(--text-secondary)]" />
-                        <span>仅删除记录</span>
-                      </DropdownMenu.Item>
-                      {#if task.status === 'completed' && task.protocol !== 'bt'}
+                      <Folder size={14} class="text-[var(--text-secondary)]" />
+                      <span>在文件夹中定位</span>
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={() => onSelect(task.id)}
+                      class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
+                    >
+                      <Info size={14} class="text-[var(--text-secondary)]" />
+                      <span>查看任务详情</span>
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={copyUrl}
+                      class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
+                    >
+                      <Copy size={14} class="text-[var(--text-secondary)]" />
+                      <span>复制下载链接</span>
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Separator class="my-1.5 h-px bg-[var(--border-subtle)]" />
+                    <DropdownMenu.Item
+                      onSelect={() => onDelete(task, false)}
+                      class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors data-[highlighted]:bg-[var(--bg-nav-active)]"
+                    >
+                      <Trash2 size={14} class="text-[var(--text-secondary)]" />
+                      <span>仅删除记录</span>
+                    </DropdownMenu.Item>
+                    {#if task.protocol !== 'bt'}
                       <DropdownMenu.Item
                         onSelect={() => onDelete(task, true)}
                         class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors text-[var(--danger)] data-[highlighted]:bg-[var(--danger-soft)]"
@@ -489,11 +507,10 @@
                         <Trash2 size={14} />
                         <span>删除并移入回收站</span>
                       </DropdownMenu.Item>
-                      {/if}
-                    </DropdownMenu.Content>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Root>
-              {/if}
+                    {/if}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
             </div>
           </div>
 
@@ -521,12 +538,12 @@
                   {/if}
                 </div>
 
-                <div class="inline-flex items-center gap-1.5 shrink-0 px-2.5 py-0.5 rounded-full bg-[var(--bg-pill)]/85 text-[var(--text-primary)]">
-                  <ArrowDown size={11.5} strokeWidth={2.5} class="text-[#22c55e] shrink-0" />
+                <div class="inline-flex items-center justify-center gap-1.5 shrink-0 h-[24px] px-3 rounded-full bg-[var(--bg-pill)]/85 text-[var(--text-primary)] leading-none">
+                  <ArrowDown size={11.5} strokeWidth={2.5} class="text-[#22c55e] shrink-0 block" />
                   <SpeedNumber
                     bps={task.speedBps}
                     mode="speed"
-                    class="text-[12.5px] font-bold"
+                    class="text-[12px] font-bold leading-none"
                   />
                 </div>
               </div>
@@ -540,7 +557,7 @@
   <!-- Right-Click Context Menu (bits-ui, generous padding & spacing) -->
   <ContextMenu.Portal>
     <ContextMenu.Content
-      class="bits-popover-content z-[80] min-w-[200px] rounded-2xl border border-black/[0.08] dark:border-white/[0.12] bg-[var(--bg-elevated)] p-2 shadow-[0_18px_44px_-10px_rgba(15,23,42,0.22)] text-[12.5px] text-[var(--text-primary)] space-y-1 outline-none"
+      class="bits-popover-content z-[80] min-w-[200px] rounded-[18px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] backdrop-blur-xl p-2 shadow-[0_18px_44px_-10px_rgba(15,23,42,0.22)] text-[12.5px] text-[var(--text-primary)] space-y-1 outline-none"
     >
       {#if isRunning || isQueued}
         <ContextMenu.Item
@@ -610,7 +627,7 @@
         <span>仅删除记录</span>
       </ContextMenu.Item>
 
-      {#if task.status === 'completed' && task.protocol !== 'bt'}
+      {#if task.protocol !== 'bt'}
       <ContextMenu.Item
         onSelect={() => onDelete(task, true)}
         class="flex items-center gap-2.5 rounded-[10px] px-3 py-2.5 cursor-pointer outline-none transition-colors text-[var(--danger)] data-[highlighted]:bg-[var(--danger-soft)]"

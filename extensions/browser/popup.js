@@ -45,7 +45,7 @@ function renderTasks() {
   if (!currentState?.connected) {
     container.innerHTML = `<div class="empty">${
       currentState?.authError
-        ? 'API Token 不匹配，请在「连接与规则」中重新粘贴。'
+        ? '连接密钥已过期，请重新打开弹窗自动重连。'
         : '未检测到运行中的 Veloce 桌面端。<br/>离线期间浏览器下载不受任何影响。'
     }</div>`;
     return;

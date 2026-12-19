@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Veloce main window",
-  "windows": ["main", "floating-orb"],
+  "windows": ["main", "floating-orb", "context-menu", "handoff-dialog"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

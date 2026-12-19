@@ -189,6 +189,26 @@ pub async fn download_managed_ffmpeg(
     Ok(detect_ffmpeg(data_dir))
 }
 
+/// Remove the Veloce-managed FFmpeg binary and any leftover temp files under `data_dir/bin/`.
+pub fn uninstall_managed_ffmpeg(data_dir: &Path) -> VeloceResult<FfmpegStatus> {
+    let bin_dir = data_dir.join("bin");
+    let managed = managed_ffmpeg_path(data_dir);
+    for candidate in [
+        managed,
+        bin_dir.join("ffmpeg-download.zip"),
+        bin_dir.join("ffmpeg.exe.tmp"),
+        bin_dir.join("ffmpeg.tmp"),
+    ] {
+        if candidate.is_file() {
+            std::fs::remove_file(&candidate)?;
+        }
+    }
+    if bin_dir.is_dir() {
+        let _ = std::fs::remove_dir(&bin_dir);
+    }
+    Ok(detect_ffmpeg(data_dir))
+}
+
 /// Lossless remux (`-c copy`) using strictly allowlisted arguments and zero shell invocation.
 pub async fn remux_lossless(
     ffmpeg_path: &Path,

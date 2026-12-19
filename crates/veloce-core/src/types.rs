@@ -345,6 +345,7 @@ impl Default for ProxyConfig {
 #[serde(rename_all = "snake_case")]
 pub enum CloseBehavior {
     #[default]
+    Ask,
     MinimizeToTray,
     Exit,
 }
@@ -471,6 +472,8 @@ pub struct ApiConfig {
     pub token: String,
     #[serde(default = "default_true")]
     pub extension_confirm_downloads: bool,
+    #[serde(default)]
+    pub extension_cancel_cooldown: bool,
 }
 
 fn default_api_port() -> u16 {
@@ -492,6 +495,7 @@ impl Default for ApiConfig {
             port: default_api_port(),
             token: generate_api_token(),
             extension_confirm_downloads: true,
+            extension_cancel_cooldown: false,
         }
     }
 }
@@ -561,7 +565,7 @@ pub struct PendingHandoffPayload {
 #[serde(rename_all = "camelCase")]
 pub struct HandoffResolution {
     pub handoff_id: String,
-    /// "accept" | "return_to_browser"
+    /// "accept" | "return_to_browser" | "cancel"
     pub action: String,
     pub filename: Option<String>,
     pub save_dir: Option<String>,
@@ -571,7 +575,7 @@ pub struct HandoffResolution {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionHandoffResponse {
-    /// "accepted" | "returned_to_browser"
+    /// "accepted" | "returned_to_browser" | "cancelled"
     pub action: String,
     pub task_id: Option<String>,
     pub cooldown_seconds: Option<u64>,
@@ -583,6 +587,76 @@ pub struct UiAppearance {
     pub density: String,
     pub font_scale: String,
     pub surface_style: String,
+}
+
+fn default_orb_opacity() -> u8 {
+    95
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloatingOrbStyle {
+    #[default]
+    Bar,
+    Circle,
+    Taskbar,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskbarSlot {
+    #[default]
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FloatingOrbConfig {
+    #[serde(default)]
+    pub style: FloatingOrbStyle,
+    #[serde(default)]
+    pub taskbar_slot: TaskbarSlot,
+    #[serde(default = "default_true")]
+    pub always_on_top: bool,
+    #[serde(default = "default_true")]
+    pub show_speed: bool,
+    #[serde(default = "default_true")]
+    pub show_task_count: bool,
+    #[serde(default = "default_orb_opacity")]
+    pub opacity: u8,
+    #[serde(default)]
+    pub auto_hide_when_idle: bool,
+}
+
+impl Default for FloatingOrbConfig {
+    fn default() -> Self {
+        Self {
+            style: FloatingOrbStyle::Bar,
+            taskbar_slot: TaskbarSlot::Left,
+            always_on_top: true,
+            show_speed: true,
+            show_task_count: true,
+            opacity: default_orb_opacity(),
+            auto_hide_when_idle: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryPreset {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+fn default_intercepted_browsers() -> Vec<String> {
+    vec![
+        "chrome".to_string(),
+        "edge".to_string(),
+        "firefox".to_string(),
+    ]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -605,7 +679,7 @@ pub struct Preferences {
     pub lightweight_mode: bool,
     #[serde(default = "default_true")]
     pub show_tray_speed: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub toast_progress_enabled: bool,
     #[serde(default = "default_true")]
     pub keep_awake: bool,
@@ -627,6 +701,16 @@ pub struct Preferences {
     pub updater: UpdaterConfig,
     #[serde(default)]
     pub floating_orb_enabled: bool,
+    #[serde(default)]
+    pub floating_orb: FloatingOrbConfig,
+    #[serde(default)]
+    pub directory_presets: Vec<DirectoryPreset>,
+    #[serde(default = "default_true")]
+    pub clipboard_auto_open: bool,
+    #[serde(default = "default_intercepted_browsers")]
+    pub intercepted_browsers: Vec<String>,
+    #[serde(default)]
+    pub auto_start_silent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,6 +740,8 @@ pub struct AppInfo {
     pub data_dir: String,
     pub db_path: String,
     pub api_bound_port: Option<u16>,
+    #[serde(default)]
+    pub extension_connected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

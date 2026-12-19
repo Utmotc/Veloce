@@ -1,0 +1,48 @@
+export interface ChangelogEntry {
+  version: string;
+  date: string;
+  tag: string;
+  highlights: string[];
+}
+
+export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.9.0',
+    date: '2026-12-19',
+    tag: '当前版本',
+    highlights: [
+      '扩展工具页优化：缓存 FFmpeg 检测状态告别进页闪烁，新增托管版 FFmpeg 一键卸载功能',
+      '新增「开机自动启动并静默到托盘」开关（Windows HKCU Run + --silent），开机后台驻留不弹窗',
+      '浏览器接管页面精简重构：保留 Edge / Firefox / Chrome，预置商店一键安装入口（审核上线前暂禁用，Chrome 标注手动添加）',
+      '新增设置「关于」页面，完整展示软件功能用途、核心优点与开源免责声明',
+      '独立可拖动浏览器接管下载面板：关闭或按 Esc 直接取消下载（不再触发浏览器续传），并支持显式切换「改用浏览器下载」',
+      '新增「取消下载后 5 分钟内不捕获同一网站」独立开关（默认关闭无冷却限制）',
+      '桌面悬浮窗提供「横条进度」与「圆形鱼缸（双层动态水波）」两种样式，支持位置记忆、双击打开主窗口与统一毛玻璃右键菜单',
+      '托盘图标、任务栏图标与浏览器扩展图标统一为浅色默认，并在深色 / 浅色模式切换时实时同步',
+      '修复 GitHub Releases 直链预探测 HTTP 403 问题，接入真实 GitHub Releases 在线版本更新与 SHA-256 自动校验',
+      '完善 Edge Add-ons / Firefox AMO 浏览器扩展商店提交包（含 16/32/48/128 图标与 300×300 商店徽标）',
+    ],
+  },
+  {
+    version: '0.1.1',
+    date: '2026-12-19',
+    tag: '稳定版',
+    highlights: [
+      '修复启动下载时因缺少 Tokio Runtime 上下文导致的闪退问题',
+      '新增单实例 TCP 唤醒监听与托盘可用性检测，彻底解决后台进程残留与无法重开问题',
+      '修复 Windows 右下角弹出 PowerShell 通知窗口的问题，改用应用独立通知标识',
+      '修复切换悬浮窗引发的 WebView2 主线程重入卡死问题，独立「悬浮窗」设置分类',
+    ],
+  },
+  {
+    version: '0.1.0',
+    date: '2026-12-18',
+    tag: '首个发布',
+    highlights: [
+      '纯 Rust 多线程分片下载引擎（支持断点续传、工作窃取、Tail Racing）',
+      '支持 HTTP/HTTPS、HLS/DASH 流媒体、BitTorrent 磁力/种子协议',
+      '支持多主题色、浅色/深色/跟随系统、毛玻璃界面质感与定时限速',
+      '内置浏览器扩展接管、本地 REST API、MCP 服务与加密凭据保险箱',
+    ],
+  },
+];

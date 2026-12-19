@@ -13,7 +13,7 @@ const STORAGE_KEY = 'veloce.ui.appearance.v1';
 const DEFAULT_APPEARANCE: UiAppearance = {
   density: 'normal',
   fontScale: 'md',
-  surfaceStyle: 'solid',
+  surfaceStyle: 'glass',
 };
 
 function loadInitial(): UiAppearance {
@@ -34,7 +34,7 @@ function loadInitial(): UiAppearance {
       surfaceStyle:
         parsed.surfaceStyle === 'solid' || parsed.surfaceStyle === 'glass'
           ? parsed.surfaceStyle
-          : 'solid',
+          : 'glass',
     };
   } catch {
     return { ...DEFAULT_APPEARANCE };

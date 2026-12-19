@@ -704,6 +704,7 @@ mod tests {
         prefs.api.port = 0; // Let OS pick an ephemeral free port
         prefs.api.token = "test-secret-token-1234567890abcdef".to_string();
         prefs.api.extension_confirm_downloads = true;
+        prefs.api.extension_cancel_cooldown = true;
         engine.update_preferences(prefs.clone()).expect("prefs");
 
         // Notifier simulates user clicking "Return to browser"
@@ -809,6 +810,77 @@ mod tests {
         let handoff: Value = serde_json::from_slice(&handoff_bytes).expect("json");
         assert_eq!(handoff["action"], "returned_to_browser");
         assert_eq!(handoff["cooldownSeconds"], 300);
+
+        server.shutdown();
+        engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_handoff_cancel_no_cooldown_by_default() {
+        use crate::server::{start_local_server, HandoffNotifier};
+        use serde_json::{json, Value};
+
+        let tmp = TempDir::new().expect("tempdir");
+        let paths = AppPaths::from_data_dir(tmp.path().join("data"), true).expect("paths");
+        let engine = VeloceEngine::start(paths).expect("engine");
+        let mut prefs = engine.preferences();
+        prefs.api.port = 0;
+        prefs.api.token = "test-cancel-token-1234567890abcdef".to_string();
+        assert!(!prefs.api.extension_cancel_cooldown);
+        engine.update_preferences(prefs.clone()).expect("prefs");
+
+        let server_slot: Arc<std::sync::Mutex<Option<Arc<crate::server::LocalApiServer>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let slot_c = Arc::clone(&server_slot);
+        let notifier: HandoffNotifier = Arc::new(move |payload: PendingHandoffPayload| {
+            let slot_inner = Arc::clone(&slot_c);
+            let hid = payload.handoff_id;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(60));
+                if let Ok(g) = slot_inner.lock() {
+                    if let Some(srv) = g.as_ref() {
+                        let _ = srv.resolve_handoff(HandoffResolution {
+                            handoff_id: hid,
+                            action: "cancel".to_string(),
+                            filename: None,
+                            save_dir: None,
+                            max_connections: None,
+                        });
+                    }
+                }
+            });
+        });
+
+        let server = start_local_server(Arc::clone(&engine), Some(notifier))
+            .await
+            .expect("start server");
+        if let Ok(mut g) = server_slot.lock() {
+            *g = Some(Arc::clone(&server));
+        }
+
+        let base = format!("http://127.0.0.1:{}", server.bound_port());
+        let http = reqwest::Client::builder().no_proxy().build().expect("client");
+        let handoff_body = serde_json::to_vec(&json!({
+            "url": "https://example.com/cancel.iso",
+            "filenameHint": "cancel.iso",
+            "pageUrl": "https://example.com/dl"
+        }))
+        .expect("ser");
+        let handoff_bytes = http
+            .post(format!("{base}/api/v1/extension/handoff"))
+            .header("X-Veloce-Token", &prefs.api.token)
+            .header("Content-Type", "application/json")
+            .body(handoff_body)
+            .send()
+            .await
+            .expect("handoff")
+            .bytes()
+            .await
+            .expect("bytes");
+        let handoff: Value = serde_json::from_slice(&handoff_bytes).expect("json");
+        assert_eq!(handoff["action"], "cancelled");
+        assert_eq!(handoff["cooldownSeconds"], 0);
+        assert!(engine.get_snapshot().expect("snap").tasks.is_empty());
 
         server.shutdown();
         engine.shutdown();
@@ -1474,6 +1546,149 @@ mod tests {
         assert!(verify_minisign_signature(pk, sig, b"test").is_err());
     }
 
+    #[test]
+    fn test_uninstall_managed_ffmpeg_removes_binary_and_temp_files() {
+        use crate::engine::media::{managed_ffmpeg_path, uninstall_managed_ffmpeg};
+
+        let tmp = TempDir::new().expect("tempdir");
+        let data_dir = tmp.path().join("data");
+        let bin_dir = data_dir.join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        let managed = managed_ffmpeg_path(&data_dir);
+        let temp_zip = bin_dir.join("ffmpeg-download.zip");
+        std::fs::write(&managed, b"dummy").expect("write dummy ffmpeg");
+        std::fs::write(&temp_zip, b"dummy-zip").expect("write dummy zip");
+
+        let _status = uninstall_managed_ffmpeg(&data_dir).expect("uninstall ok");
+        assert!(!managed.exists(), "managed ffmpeg should be removed");
+        assert!(!temp_zip.exists(), "temp ffmpeg zip should be removed");
+        assert!(!bin_dir.exists(), "empty bin dir should be cleaned up");
+    }
+
+    #[tokio::test]
+    async fn test_updater_github_releases_and_sha256sums() {
+        use crate::updater::{check_for_updates, parse_sha256sums_for};
+        use serde_json::json;
+
+        let sample_sums = "\u{feff}# comment\n\
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Veloce_0.2.0_x64-setup.exe\n\
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *Veloce-0.2.0-win64-portable.zip\n";
+        assert_eq!(
+            parse_sha256sums_for(sample_sums, "Veloce_0.2.0_x64-setup.exe").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(
+            parse_sha256sums_for(sample_sums, "veloce-0.2.0-win64-portable.zip").as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        assert_eq!(parse_sha256sums_for(sample_sums, "missing.exe"), None);
+
+        let addr_slot = Arc::new(std::sync::Mutex::new(String::new()));
+        let addr_c = Arc::clone(&addr_slot);
+        let app = Router::new()
+            .route(
+                "/repos/Utmotc/Veloce/releases",
+                axum::routing::get(move || {
+                    let base = addr_c.lock().map(|g| g.clone()).unwrap_or_default();
+                    async move {
+                        axum::Json(json!([
+                            {
+                                "tag_name": "v0.3.0",
+                                "draft": true,
+                                "prerelease": false,
+                                "body": "draft notes",
+                                "assets": []
+                            },
+                            {
+                                "tag_name": "v0.2.1-beta.1",
+                                "draft": false,
+                                "prerelease": true,
+                                "body": "beta notes",
+                                "assets": [
+                                    {
+                                        "name": "Veloce_0.2.1-beta.1_x64-setup.exe",
+                                        "browser_download_url": format!("{base}/dl/beta-setup.exe")
+                                    }
+                                ]
+                            },
+                            {
+                                "tag_name": "v0.2.0",
+                                "draft": false,
+                                "prerelease": false,
+                                "body": "stable notes",
+                                "assets": [
+                                    {
+                                        "name": "Veloce-0.2.0-win64-portable.zip",
+                                        "browser_download_url": format!("{base}/dl/portable.zip")
+                                    },
+                                    {
+                                        "name": "Veloce_0.2.0_x64-setup.exe",
+                                        "browser_download_url": format!("{base}/dl/setup.exe")
+                                    },
+                                    {
+                                        "name": "SHA256SUMS.txt",
+                                        "browser_download_url": format!("{base}/dl/SHA256SUMS.txt")
+                                    }
+                                ]
+                            }
+                        ]))
+                    }
+                }),
+            )
+            .route(
+                "/dl/SHA256SUMS.txt",
+                axum::routing::get(|| async {
+                    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  Veloce_0.2.0_x64-setup.exe\n"
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let base = format!("http://{addr}");
+        if let Ok(mut g) = addr_slot.lock() {
+            *g = base.clone();
+        }
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().expect("client");
+        let stable_cfg = UpdaterConfig {
+            channel: "stable".into(),
+            manifest_url: format!("{base}/repos/Utmotc/Veloce/releases"),
+            public_key: String::new(),
+            auto_check: false,
+        };
+        let res = check_for_updates(&client, "0.1.2", &stable_cfg)
+            .await
+            .expect("check stable");
+        assert!(res.has_update);
+        assert_eq!(res.latest_version.as_deref(), Some("0.2.0"));
+        assert_eq!(res.notes, "stable notes");
+        assert_eq!(
+            res.download_url.as_deref(),
+            Some(format!("{base}/dl/setup.exe").as_str())
+        );
+        assert_eq!(
+            res.sha256.as_deref(),
+            Some("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
+        );
+
+        let beta_cfg = UpdaterConfig {
+            channel: "beta".into(),
+            ..stable_cfg
+        };
+        let beta_res = check_for_updates(&client, "0.1.2", &beta_cfg)
+            .await
+            .expect("check beta");
+        assert!(beta_res.has_update);
+        assert_eq!(beta_res.latest_version.as_deref(), Some("0.2.1-beta.1"));
+
+        srv.abort();
+    }
+
     #[tokio::test]
     async fn test_protocol_open_api_endpoint() {
         use crate::server::{start_local_server_with_open, OpenNotifier};
@@ -1579,5 +1794,152 @@ mod tests {
         let restored = db.load_preferences().expect("reload");
         assert_eq!(restored.accent_color, "indigo");
         assert_eq!(restored.appearance.expect("appearance").font_scale, "lg");
+    }
+
+    #[tokio::test]
+    async fn test_create_and_resume_task_from_non_tokio_thread() {
+        let payload = Arc::new((0..(256 * 1024)).map(|i| (i % 251) as u8).collect::<Vec<u8>>());
+        let payload_c = Arc::clone(&payload);
+
+        let app = Router::new().route(
+            "/payload.bin",
+            get(move || {
+                let data = Arc::clone(&payload_c);
+                async move {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_LENGTH, data.len())
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .body(Body::from(data.as_ref().clone()))
+                        .expect("response")
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().expect("temp dir");
+        let data_dir = tmp.path().join("data");
+        let download_dir = tmp.path().join("downloads");
+        std::fs::create_dir_all(&download_dir).expect("mkdir downloads");
+        let paths = AppPaths::from_data_dir(data_dir, true).expect("paths");
+        let engine = VeloceEngine::start(paths).expect("engine");
+
+        let url = format!("http://{addr}/payload.bin");
+
+        // 1. Call create_task(start_immediately = true) from a plain OS thread (no Tokio context)
+        let engine_c1 = Arc::clone(&engine);
+        let url_c1 = url.clone();
+        let dl_c1 = download_dir.clone();
+        let created = std::thread::spawn(move || {
+            let req = serde_json::from_value(serde_json::json!({
+                "url": url_c1,
+                "filename": "immediate.bin",
+                "saveDir": dl_c1,
+                "startImmediately": true,
+            }))
+            .expect("req");
+            engine_c1.create_task(req)
+        })
+        .join()
+        .expect("thread did not panic")
+        .expect("create_task ok");
+
+        let mut completed_1 = false;
+        for _ in 0..100 {
+            let view = engine.get_task_view(&created.id).expect("view");
+            if view.record.status == TaskStatus::Completed {
+                completed_1 = true;
+                break;
+            }
+            if view.record.status == TaskStatus::Failed {
+                panic!("immediate task failed: {:?}", view.record.error_message);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(completed_1, "immediate task should complete");
+        assert_eq!(
+            std::fs::read(download_dir.join("immediate.bin")).expect("read file"),
+            *payload
+        );
+
+        // 2. Create a paused task and call resume_task from a plain OS thread (no Tokio context)
+        let paused_req = serde_json::from_value(serde_json::json!({
+            "url": url,
+            "filename": "resumed.bin",
+            "saveDir": download_dir,
+            "startImmediately": false,
+        }))
+        .expect("req");
+        let paused = engine.create_task(paused_req).expect("create paused");
+        assert_eq!(paused.status, TaskStatus::Paused);
+
+        let engine_c2 = Arc::clone(&engine);
+        let paused_id = paused.id.clone();
+        std::thread::spawn(move || engine_c2.resume_task(&paused_id))
+            .join()
+            .expect("thread did not panic")
+            .expect("resume_task ok");
+
+        let mut completed_2 = false;
+        for _ in 0..100 {
+            let view = engine.get_task_view(&paused.id).expect("view");
+            if view.record.status == TaskStatus::Completed {
+                completed_2 = true;
+                break;
+            }
+            if view.record.status == TaskStatus::Failed {
+                panic!("resumed task failed: {:?}", view.record.error_message);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(completed_2, "resumed task should complete");
+        assert_eq!(
+            std::fs::read(download_dir.join("resumed.bin")).expect("read file"),
+            *payload
+        );
+
+        engine.shutdown();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn deleting_unfinished_task_with_files_trashes_only_vpart() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let paths = AppPaths::from_data_dir(tmp.path().join("data"), true).expect("paths");
+        let dl_dir = tmp.path().join("dl");
+        std::fs::create_dir_all(&dl_dir).expect("dl dir");
+
+        let engine = VeloceEngine::start(paths).expect("engine");
+        let existing = dl_dir.join("archive.zip");
+        std::fs::write(&existing, b"keep-original").expect("write existing");
+
+        let req = serde_json::from_value(serde_json::json!({
+            "url": "https://example.invalid/archive.zip",
+            "filename": "archive.zip",
+            "saveDir": dl_dir,
+            "startImmediately": false,
+        }))
+        .expect("req");
+        let mut task = engine.create_task(req).expect("create");
+        let vpart = crate::naming::part_path_for(&existing);
+        std::fs::write(&vpart, b"partial-data").expect("write vpart");
+        task.temp_path = Some(vpart.to_string_lossy().to_string());
+        let db = crate::db::Database::open(&engine.paths().db_path).expect("db");
+        db.update_task(&task).expect("update task");
+
+        engine.delete_task(&task.id, true).expect("delete with trash");
+        assert!(!vpart.exists(), "vpart should be moved to recycle bin");
+        assert_eq!(
+            std::fs::read(&existing).expect("existing preserved"),
+            b"keep-original"
+        );
+        engine.shutdown();
     }
 }

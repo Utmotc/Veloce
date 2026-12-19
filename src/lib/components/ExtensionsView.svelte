@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import type { FfmpegStatus as CachedFfmpegStatus } from '../types';
+  let cachedFfmpegStatus: CachedFfmpegStatus | null = null;
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade, fly } from 'svelte/transition';
@@ -28,12 +33,15 @@
   let { onNotify, onCountChange }: Props = $props();
 
   let extensions = $state<InstalledExtension[]>([]);
-  let ffmpegStatus = $state<FfmpegStatus | null>(null);
+  let ffmpegStatus = $state<FfmpegStatus | null>(cachedFfmpegStatus);
+  let checkingFfmpeg = $state(cachedFfmpegStatus === null);
   let loading = $state(true);
   let installingFfmpeg = $state(false);
+  let uninstallingFfmpeg = $state(false);
   let loadingBuiltin = $state(false);
 
   async function refresh() {
+    if (ffmpegStatus === null) checkingFfmpeg = true;
     try {
       const [exts, ff] = await Promise.all([
         api.listExtensions(),
@@ -41,11 +49,13 @@
       ]);
       extensions = exts;
       ffmpegStatus = ff;
+      cachedFfmpegStatus = ff;
       onCountChange?.(exts.length);
     } catch (err) {
       onNotify(`加载扩展与工具失败：${err}`, true);
     } finally {
       loading = false;
+      checkingFfmpeg = false;
     }
   }
 
@@ -104,7 +114,10 @@
   async function installManagedFfmpeg() {
     installingFfmpeg = true;
     try {
-      ffmpegStatus = await api.installManagedFfmpeg();
+      const next = await api.installManagedFfmpeg();
+      ffmpegStatus = next;
+      cachedFfmpegStatus = next;
+      checkingFfmpeg = false;
       onNotify('托管版 FFmpeg 已就绪，支持 HLS/DASH 无损封装');
     } catch (err) {
       onNotify(`安装 FFmpeg 失败：${err}`, true);
@@ -112,9 +125,24 @@
       installingFfmpeg = false;
     }
   }
+
+  async function uninstallManagedFfmpeg() {
+    uninstallingFfmpeg = true;
+    try {
+      const next = await api.uninstallManagedFfmpeg();
+      ffmpegStatus = next;
+      cachedFfmpegStatus = next;
+      checkingFfmpeg = false;
+      onNotify('已卸载托管版 FFmpeg');
+    } catch (err) {
+      onNotify(`卸载 FFmpeg 失败：${err}`, true);
+    } finally {
+      uninstallingFfmpeg = false;
+    }
+  }
 </script>
 
-<div class="flex-1 flex flex-col min-w-0 h-full bg-[var(--bg-canvas)]" in:fade={{ duration: 140 }}>
+<div class="flex-1 flex flex-col min-w-0 h-full bg-transparent" in:fade={{ duration: 140 }}>
   <!-- Header matching Download Manager geometry -->
   <div data-tauri-drag-region class="shrink-0 px-8 pt-8 pb-5 space-y-4">
     <div data-tauri-drag-region class="flex items-start justify-between gap-4">
@@ -161,7 +189,7 @@
     <!-- Section 1: Managed Media Engine (FFmpeg) -->
     <section class="space-y-2.5">
       <div class="flex items-center gap-2">
-        <span class="w-2 h-2 rounded-full {ffmpegStatus?.available ? 'bg-[#22c55e]' : 'bg-[#f59e0b]'} shrink-0"></span>
+        <span class="w-2 h-2 rounded-full {checkingFfmpeg && !ffmpegStatus ? 'bg-[var(--text-muted)]' : ffmpegStatus?.available ? 'bg-[#22c55e]' : 'bg-[#f59e0b]'} shrink-0"></span>
         <h2 class="text-[13.5px] font-bold text-[var(--text-primary)]">流媒体封装组件</h2>
       </div>
 
@@ -173,14 +201,18 @@
           <div class="min-w-0">
             <div class="flex items-center gap-2">
               <span class="text-[14.5px] font-semibold text-[var(--text-primary)]">FFmpeg 无损封装引擎</span>
-              {#if ffmpegStatus?.available}
+              {#if checkingFfmpeg && !ffmpegStatus}
+                <Badge variant="secondary" size="xs">检测中…</Badge>
+              {:else if ffmpegStatus?.available}
                 <Badge variant="success" size="xs">已就绪</Badge>
               {:else}
                 <Badge variant="warning" size="xs">未安装</Badge>
               {/if}
             </div>
             <div class="mt-0.5 text-[12px] text-[var(--text-secondary)] truncate">
-              {#if ffmpegStatus?.available}
+              {#if checkingFfmpeg && !ffmpegStatus}
+                正在检测 FFmpeg 组件状态…
+              {:else if ffmpegStatus?.available}
                 来源：{ffmpegStatus.source === 'managed' ? 'Veloce 托管组件' : '系统 PATH'}{ffmpegStatus.version ? ` · ${ffmpegStatus.version}` : ''}
               {:else}
                 单流 HLS 可直接输出 .ts，如需双轨音视频混流或无损封装 MP4 / MKV 请安装托管版
@@ -189,20 +221,42 @@
           </div>
         </div>
 
-        <Button
-          variant={ffmpegStatus?.available ? 'outline' : 'primary'}
-          size="sm"
-          disabled={installingFfmpeg}
-          onclick={installManagedFfmpeg}
-        >
-          {#if installingFfmpeg}
-            <Loader2 size={13} class="animate-spin" />
-            <span>安装中…</span>
-          {:else}
-            <Download size={13} />
-            <span>{ffmpegStatus?.available ? '重新下载托管版' : '一键安装 FFmpeg'}</span>
+        <div class="flex items-center gap-2 shrink-0">
+          {#if ffmpegStatus?.available && ffmpegStatus.source === 'managed'}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={uninstallingFfmpeg || installingFfmpeg}
+              onclick={uninstallManagedFfmpeg}
+              class="text-[var(--text-secondary)] hover:text-[var(--danger)] hover:border-[var(--danger-border)]"
+            >
+              {#if uninstallingFfmpeg}
+                <Loader2 size={13} class="animate-spin" />
+                <span>卸载中…</span>
+              {:else}
+                <Trash2 size={13} />
+                <span>卸载</span>
+              {/if}
+            </Button>
           {/if}
-        </Button>
+          <Button
+            variant={ffmpegStatus?.available ? 'outline' : 'primary'}
+            size="sm"
+            disabled={installingFfmpeg || uninstallingFfmpeg || (checkingFfmpeg && !ffmpegStatus)}
+            onclick={installManagedFfmpeg}
+          >
+            {#if installingFfmpeg}
+              <Loader2 size={13} class="animate-spin" />
+              <span>安装中…</span>
+            {:else if checkingFfmpeg && !ffmpegStatus}
+              <Loader2 size={13} class="animate-spin" />
+              <span>检测中…</span>
+            {:else}
+              <Download size={13} />
+              <span>{ffmpegStatus?.available ? '重新下载托管版' : '一键安装 FFmpeg'}</span>
+            {/if}
+          </Button>
+        </div>
       </div>
     </section>
 
@@ -223,26 +277,11 @@
           <span>正在加载扩展列表…</span>
         </div>
       {:else if extensions.length === 0}
-        <div class="rounded-[18px] p-10 bg-[var(--bg-surface)] border border-dashed border-[var(--border-strong)] flex flex-col items-center justify-center text-center space-y-3">
-          <div class="w-12 h-12 rounded-[14px] bg-[var(--bg-pill)] flex items-center justify-center text-[var(--text-primary)]">
-            <Puzzle size={22} strokeWidth={1.8} />
-          </div>
-          <div>
-            <div class="text-[14px] font-semibold text-[var(--text-primary)]">暂未安装任何解析扩展</div>
-            <p class="mt-1 text-[12px] text-[var(--text-muted)] max-w-sm">
-              扩展运行于纯 Rust 沙箱，支持解析 GitHub Release、网盘分享口令与自定义站点资源，仅可访问 manifest 声明的权限。
-            </p>
-          </div>
-          <div class="flex items-center gap-2 pt-1">
-            <Button variant="primary" size="sm" onclick={loadBuiltinExts}>
-              <Sparkles size={13} />
-              <span>加载内置示例</span>
-            </Button>
-            <Button variant="outline" size="sm" onclick={installExtFromDir}>
-              <Plus size={13} />
-              <span>从目录安装</span>
-            </Button>
-          </div>
+        <div class="rounded-[18px] min-h-[200px] p-10 bg-[var(--bg-surface)] border border-dashed border-[var(--border-strong)] flex flex-col items-center justify-center text-center">
+          <div class="text-[14px] font-semibold text-[var(--text-primary)]">暂未安装任何解析扩展</div>
+          <p class="mt-1.5 text-[12px] text-[var(--text-muted)] max-w-sm leading-relaxed">
+            扩展运行于纯 Rust 沙箱，支持解析 GitHub Release、网盘分享口令与自定义站点资源，仅可访问 manifest 声明的权限。
+          </p>
         </div>
       {:else}
         <div class="space-y-3">

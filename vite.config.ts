@@ -33,9 +33,12 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes('SettingsModal.svelte')) return 'settings';
+          if (id.includes('NewTaskModal.svelte')) return 'new-task';
           if (!id.includes('/node_modules/')) return;
           if (id.includes('/bits-ui/')) return 'controls';
           if (id.includes('/lucide-svelte/')) return 'icons';
+          if (id.includes('/animejs/')) return 'anime';
           if (/\/(motion|motion-dom|motion-utils|framer-motion)\//.test(id)) return 'motion';
           return 'vendor';
         },

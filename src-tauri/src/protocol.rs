@@ -227,3 +227,44 @@ pub fn unregister_protocol_associations() -> Result<ProtocolAssociationStatus, S
 pub fn unregister_protocol_associations() -> Result<ProtocolAssociationStatus, String> {
     Ok(get_protocol_association_status())
 }
+
+/// Detect whether the process was launched in silent tray-only mode (e.g. from Windows startup).
+pub fn has_silent_arg_from_env() -> bool {
+    std::env::args().skip(1).any(|arg| {
+        let lower = arg.trim().to_ascii_lowercase();
+        matches!(lower.as_str(), "--silent" | "--autostart" | "--minimized")
+    })
+}
+
+/// Enable or disable Windows HKCU Run auto-start entry launching Veloce silently into the tray.
+#[cfg(windows)]
+pub fn sync_auto_start_registry(enabled: bool) -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let run_key = hkcu
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            KEY_SET_VALUE,
+        )
+        .map_err(|e| format!("无法访问开机自启注册表项: {e}"))?;
+
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+        let cmd = format!("\"{}\" --silent", exe.to_string_lossy());
+        run_key
+            .set_value("Veloce", &cmd)
+            .map_err(|e| format!("写入开机自启项失败: {e}"))?;
+    } else if let Err(err) = run_key.delete_value("Veloce") {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("移除开机自启项失败: {err}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn sync_auto_start_registry(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}

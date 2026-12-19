@@ -1,6 +1,7 @@
 use crate::db::Database;
 use crate::engine::http::downloader::LiveTaskMetrics;
 use crate::engine::http::probe::build_headers;
+use crate::engine::http::rate_limit::RateLimiter;
 use crate::engine::media::ffmpeg::{detect_ffmpeg, remux_lossless};
 use crate::engine::media::m3u8::{
     decrypt_aes128_cbc, is_hls_url_or_mime, is_master_playlist, parse_master_playlist,
@@ -32,6 +33,7 @@ pub struct MediaDownloadContext {
     pub db: Arc<Database>,
     pub data_dir: PathBuf,
     pub metrics: Arc<LiveTaskMetrics>,
+    pub global_limiter: Arc<RateLimiter>,
     pub user_agent: String,
     pub cancel: CancellationToken,
     pub finish_token: CancellationToken,
@@ -433,8 +435,14 @@ async fn run_hls_live(
             if seen.contains(&dedup_key) {
                 continue;
             }
-            let raw = fetch_bytes_with_retry(&ctx.client, &seg.url, req_headers, &ctx.cancel).await?;
-            let data = maybe_decrypt_segment(&raw, seg, &ctx.client, req_headers, key_cache, &ctx.cancel).await?;
+        let raw = fetch_bytes_with_retry(&ctx.client, &seg.url, req_headers, &ctx.cancel).await?;
+        if !ctx.global_limiter.acquire(raw.len() as u64, &ctx.cancel).await {
+            return Err(VeloceError::Cancelled);
+        }
+        if !ctx.metrics.task_limiter.acquire(raw.len() as u64, &ctx.cancel).await {
+            return Err(VeloceError::Cancelled);
+        }
+        let data = maybe_decrypt_segment(&raw, seg, &ctx.client, req_headers, key_cache, &ctx.cancel).await?;
             out_file.write_all(&data)?;
             total_bytes += data.len() as u64;
             total_duration_ms += (seg.duration * 1000.0) as u64;
@@ -516,6 +524,7 @@ async fn download_hls_vod_track(
         let kc_c = Arc::clone(key_cache);
         let cancel_c = ctx.cancel.clone();
         let metrics_c = Arc::clone(&ctx.metrics);
+        let global_lim_c = Arc::clone(&ctx.global_limiter);
 
         handles.push(tokio::spawn(async move {
             let _permit = sem_c
@@ -528,6 +537,12 @@ async fn download_hls_vod_track(
             metrics_c.active_connections.fetch_add(1, Ordering::Relaxed);
             let res = async {
                 let raw = fetch_bytes_with_retry(&client_c, &seg.url, &headers_c, &cancel_c).await?;
+                if !global_lim_c.acquire(raw.len() as u64, &cancel_c).await {
+                    return Err(VeloceError::Cancelled);
+                }
+                if !metrics_c.task_limiter.acquire(raw.len() as u64, &cancel_c).await {
+                    return Err(VeloceError::Cancelled);
+                }
                 let plain =
                     maybe_decrypt_segment(&raw, &seg, &client_c, &headers_c, &kc_c, &cancel_c)
                         .await?;
@@ -725,6 +740,7 @@ async fn download_dash_rep(
         let headers_c = req_headers.clone();
         let cancel_c = ctx.cancel.clone();
         let metrics_c = Arc::clone(&ctx.metrics);
+        let global_lim_c = Arc::clone(&ctx.global_limiter);
         handles.push(tokio::spawn(async move {
             let _permit = sem_c
                 .acquire_owned()
@@ -733,6 +749,12 @@ async fn download_dash_rep(
             metrics_c.active_connections.fetch_add(1, Ordering::Relaxed);
             let res = async {
                 let bytes = fetch_bytes_with_retry(&client_c, &url, &headers_c, &cancel_c).await?;
+                if !global_lim_c.acquire(bytes.len() as u64, &cancel_c).await {
+                    return Err(VeloceError::Cancelled);
+                }
+                if !metrics_c.task_limiter.acquire(bytes.len() as u64, &cancel_c).await {
+                    return Err(VeloceError::Cancelled);
+                }
                 let tmp = seg_file.with_extension("seg.tmp");
                 std::fs::write(&tmp, &bytes)?;
                 std::fs::rename(&tmp, &seg_file)?;

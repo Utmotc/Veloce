@@ -9,7 +9,8 @@ use veloce_core::naming::filename_from_url;
 const DOWNLOADABLE_EXTENSIONS: &[&str] = &[
     "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "exe", "msi", "dmg", "pkg", "deb", "rpm",
     "appimage", "apk", "iso", "mp4", "mkv", "mov", "avi", "webm", "flv", "mp3", "flac", "wav",
-    "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "bin", "img",
+    "pdf", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "bin", "img", "torrent", "m3u8",
+    "mpd",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -17,6 +18,7 @@ const DOWNLOADABLE_EXTENSIONS: &[&str] = &[
 pub struct ClipboardDetectedPayload {
     pub url: String,
     pub filename_hint: String,
+    pub auto_open: bool,
 }
 
 pub fn spawn_clipboard_monitor(app: tauri::AppHandle, cancel: CancellationToken) {
@@ -29,10 +31,13 @@ pub fn spawn_clipboard_monitor(app: tauri::AppHandle, cancel: CancellationToken)
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = interval.tick() => {
-                    let enabled = app
+                    let (enabled, auto_open) = app
                         .try_state::<AppState>()
-                        .map(|s| s.engine.preferences().clipboard_monitor)
-                        .unwrap_or(false);
+                        .map(|s| {
+                            let p = s.engine.preferences();
+                            (p.clipboard_monitor, p.clipboard_auto_open)
+                        })
+                        .unwrap_or((false, false));
                     if !enabled {
                         last_seq = get_clipboard_sequence_number();
                         continue;
@@ -53,12 +58,26 @@ pub fn spawn_clipboard_monitor(app: tauri::AppHandle, cancel: CancellationToken)
                     if url == last_url {
                         continue;
                     }
+                    if let Some(state) = app.try_state::<AppState>() {
+                        if let Ok(mut ignored) = state.ignored_clipboard_url.lock() {
+                            if ignored.as_deref() == Some(url.as_str()) {
+                                *ignored = None;
+                                last_url = url;
+                                continue;
+                            }
+                        }
+                    }
                     last_url = url.clone();
 
-                    let filename_hint = filename_from_url(&url).unwrap_or_else(|| "下载资源".to_string());
+                    let filename_hint = if url.starts_with("magnet:?") {
+                        "磁力链接任务".to_string()
+                    } else {
+                        filename_from_url(&url).unwrap_or_else(|| "下载资源".to_string())
+                    };
                     let payload = ClipboardDetectedPayload {
                         url: url.clone(),
                         filename_hint: filename_hint.clone(),
+                        auto_open,
                     };
 
                     if let Some(state) = app.try_state::<AppState>() {
@@ -67,7 +86,29 @@ pub fn spawn_clipboard_monitor(app: tauri::AppHandle, cancel: CancellationToken)
                         }
                     }
 
-                    if app.get_webview_window("main").is_some() {
+                    if auto_open {
+                        let main_focused = app
+                            .get_webview_window("main")
+                            .is_some_and(|w| {
+                                w.is_visible().unwrap_or(false)
+                                    && !w.is_minimized().unwrap_or(false)
+                                    && w.is_focused().unwrap_or(false)
+                            });
+                        if main_focused {
+                            let _ = app.emit_to("main", "veloce://clipboard-detected", &payload);
+                        } else {
+                            let app_c = app.clone();
+                            let payload_c = payload.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = crate::handoff_window::show_handoff_window(&app_c);
+                                let _ = app_c.emit_to(
+                                    crate::handoff_window::HANDOFF_WINDOW_LABEL,
+                                    "veloce://clipboard-detected",
+                                    &payload_c,
+                                );
+                            });
+                        }
+                    } else if app.get_webview_window("main").is_some() {
                         let _ = app.emit("veloce://clipboard-detected", &payload);
                     } else {
                         send_clipboard_toast(&filename_hint);
@@ -84,6 +125,14 @@ pub fn extract_downloadable_url(text: &str) -> Option<String> {
         return None;
     }
 
+    if let Some(mag) = trimmed
+        .split_whitespace()
+        .find(|w| w.to_ascii_lowercase().starts_with("magnet:?xt="))
+    {
+        let cleaned = mag.trim_end_matches([',', '.', ';', ')', ']', '>', '"', '\'']);
+        return Some(cleaned.to_string());
+    }
+
     let token = trimmed
         .split_whitespace()
         .find(|w| w.starts_with("http://") || w.starts_with("https://"))?;
@@ -94,9 +143,13 @@ pub fn extract_downloadable_url(text: &str) -> Option<String> {
     }
 
     let path_lower = parsed.path().to_ascii_lowercase();
+    let query_lower = parsed.query().unwrap_or("").to_ascii_lowercase();
     let has_dl_hint = path_lower.contains("/releases/download/")
         || path_lower.contains("/archive/")
-        || path_lower.contains("/download/");
+        || path_lower.contains("/download/")
+        || query_lower.contains("response-content-disposition=")
+        || query_lower.contains("filename=")
+        || query_lower.contains("attname=");
     let has_ext = path_lower
         .rsplit('.')
         .next()
@@ -123,7 +176,7 @@ fn get_clipboard_sequence_number() -> u32 {
 }
 
 #[cfg(windows)]
-fn read_clipboard_unicode_text() -> Option<String> {
+pub fn read_clipboard_unicode_text() -> Option<String> {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
@@ -168,6 +221,6 @@ fn read_clipboard_unicode_text() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn read_clipboard_unicode_text() -> Option<String> {
+pub fn read_clipboard_unicode_text() -> Option<String> {
     None
 }

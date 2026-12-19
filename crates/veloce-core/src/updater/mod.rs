@@ -9,6 +9,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
+
+pub const DEFAULT_GITHUB_RELEASES_URL: &str =
+    "https://api.github.com/repos/Utmotc/Veloce/releases";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedVersion {
@@ -92,11 +96,34 @@ struct GithubAsset {
 struct GithubRelease {
     tag_name: String,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
     prerelease: bool,
     #[serde(default)]
     body: String,
     #[serde(default)]
     assets: Vec<GithubAsset>,
+}
+
+/// Extract the SHA-256 hex digest for `asset_name` from a `SHA256SUMS.txt` body.
+pub fn parse_sha256sums_for(text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim().trim_start_matches('*');
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, |c: char| c.is_whitespace());
+        let digest = parts.next()?.trim();
+        let file = parts.next()?.trim().trim_start_matches('*');
+        if digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && file.eq_ignore_ascii_case(target)
+        {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
 }
 
 /// Check for updates from either a custom Veloce manifest JSON or a GitHub Releases API endpoint.
@@ -111,17 +138,15 @@ pub async fn check_for_updates(
         "stable".to_string()
     };
 
-    if cfg.manifest_url.trim().is_empty() {
-        return Err(VeloceError::InvalidInput(
-            "尚未配置更新清单地址（支持 Veloce manifest JSON 或 GitHub Releases API URL）".into(),
-        ));
-    }
-
-    let url = cfg.manifest_url.trim();
+    let url = if cfg.manifest_url.trim().is_empty() {
+        DEFAULT_GITHUB_RELEASES_URL
+    } else {
+        cfg.manifest_url.trim()
+    };
     let resp = client
         .get(url)
         .header("User-Agent", format!("Veloce/{current_version}"))
-        .header("Accept", "application/json")
+        .header("Accept", "application/vnd.github+json, application/json")
         .send()
         .await?;
     if !resp.status().is_success() {
@@ -168,15 +193,15 @@ pub async fn check_for_updates(
 
     let selected = releases
         .into_iter()
-        .find(|r| channel == "beta" || !r.prerelease);
+        .find(|r| !r.draft && (channel == "beta" || !r.prerelease));
 
     let Some(rel) = selected else {
         return Ok(UpdateCheckResult {
             current_version: current_version.to_string(),
-            latest_version: None,
+            latest_version: Some(current_version.to_string()),
             has_update: false,
             channel,
-            notes: "未找到符合当前通道的发布版本".to_string(),
+            notes: "暂无已发布的远端版本".to_string(),
             download_url: None,
             sha256: None,
             minisig: None,
@@ -186,11 +211,52 @@ pub async fn check_for_updates(
     let picked_asset = rel
         .assets
         .iter()
-        .find(|a| {
-            let l = a.name.to_ascii_lowercase();
-            l.ends_with(".exe") || l.ends_with(".zip")
+        .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+        .or_else(|| {
+            rel.assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
         })
-        .or_else(|| rel.assets.first());
+        .or_else(|| {
+            rel.assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
+        })
+        .or_else(|| {
+            rel.assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+        })
+        .or_else(|| {
+            rel.assets
+                .iter()
+                .find(|a| !a.name.eq_ignore_ascii_case("sha256sums.txt"))
+        });
+
+    let mut sha256 = None;
+    if let Some(asset) = picked_asset {
+        if let Some(sums_asset) = rel
+            .assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("sha256sums.txt"))
+        {
+            if let Ok(Ok(sums_resp)) = tokio::time::timeout(
+                Duration::from_secs(8),
+                client
+                    .get(&sums_asset.browser_download_url)
+                    .header("User-Agent", format!("Veloce/{current_version}"))
+                    .send(),
+            )
+            .await
+            {
+                if sums_resp.status().is_success() {
+                    if let Ok(sums_text) = sums_resp.text().await {
+                        sha256 = parse_sha256sums_for(&sums_text, &asset.name);
+                    }
+                }
+            }
+        }
+    }
 
     let latest = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
     let has_update = is_newer_version(current_version, &latest);
@@ -202,7 +268,7 @@ pub async fn check_for_updates(
         channel,
         notes: rel.body,
         download_url: picked_asset.map(|a| a.browser_download_url.clone()),
-        sha256: None,
+        sha256,
         minisig: None,
     })
 }

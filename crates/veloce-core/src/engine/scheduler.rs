@@ -7,7 +7,8 @@ use crate::engine::http::downloader::{run_http_task, HttpDownloadContext, LiveTa
 use crate::engine::http::probe::{build_headers, probe_url as http_probe_url};
 use crate::engine::http::rate_limit::RateLimiter;
 use crate::engine::media::{
-    detect_ffmpeg, download_managed_ffmpeg, probe_media, run_media_task, MediaDownloadContext,
+    detect_ffmpeg, download_managed_ffmpeg, probe_media, run_media_task, uninstall_managed_ffmpeg,
+    MediaDownloadContext,
 };
 use crate::engine::schedule::evaluate_active_schedule;
 use crate::error::{VeloceError, VeloceResult};
@@ -34,7 +35,7 @@ use crate::vault::CredentialVault;
 use crate::verify::{atomic_exclusive_rename, compute_file_hash};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -54,6 +55,7 @@ struct LiveTaskHandle {
 
 pub struct VeloceEngine {
     _writer_lock: std::fs::File,
+    runtime: tokio::runtime::Handle,
     paths: AppPaths,
     db: Arc<Database>,
     vault: Arc<CredentialVault>,
@@ -70,6 +72,26 @@ pub struct VeloceEngine {
     shutdown_token: CancellationToken,
     min_split_bytes: Option<u64>,
     api_bound_port: RwLock<Option<u16>>,
+    last_extension_seen_at: AtomicI64,
+}
+
+fn trash_with_retry(path: &Path) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 0..8 {
+        match trash::delete(path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if !path.exists() {
+                    return Ok(());
+                }
+                if attempt < 7 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 impl VeloceEngine {
@@ -81,6 +103,9 @@ impl VeloceEngine {
         paths: AppPaths,
         min_split_bytes: Option<u64>,
     ) -> VeloceResult<Arc<Self>> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|e| {
+            VeloceError::Internal(format!("Tokio runtime is required to start VeloceEngine: {e}"))
+        })?;
         // Only one scheduler may recover and dispatch tasks in this data directory.
         let writer = std::fs::OpenOptions::new().read(true).write(true).create(true)
             .truncate(false).open(paths.data_dir.join("engine.lock"))?;
@@ -112,6 +137,7 @@ impl VeloceEngine {
 
         let engine = Arc::new(Self {
             _writer_lock: writer,
+            runtime,
             paths,
             db,
             vault,
@@ -128,6 +154,7 @@ impl VeloceEngine {
             shutdown_token: CancellationToken::new(),
             min_split_bytes,
             api_bound_port: RwLock::new(None),
+            last_extension_seen_at: AtomicI64::new(0),
         });
 
         engine.apply_speed_schedule();
@@ -142,6 +169,19 @@ impl VeloceEngine {
         }
     }
 
+    pub fn mark_extension_seen(&self) {
+        let now_sec = chrono::Utc::now().timestamp();
+        self.last_extension_seen_at.store(now_sec, Ordering::Relaxed);
+    }
+
+    pub fn is_extension_connected(&self) -> bool {
+        let last = self.last_extension_seen_at.load(Ordering::Relaxed);
+        if last <= 0 {
+            return false;
+        }
+        chrono::Utc::now().timestamp().saturating_sub(last) <= 90
+    }
+
     pub fn app_info(&self) -> AppInfo {
         let api_bound_port = self.api_bound_port.read().ok().and_then(|g| *g);
         AppInfo {
@@ -150,6 +190,7 @@ impl VeloceEngine {
             data_dir: normalize_display_path(&self.paths.data_dir),
             db_path: normalize_display_path(&self.paths.db_path),
             api_bound_port,
+            extension_connected: self.is_extension_connected(),
         }
     }
 
@@ -324,13 +365,35 @@ impl VeloceEngine {
             });
         }
 
-        // 2. Check enabled JS extensions first (supports share text + extraction code)
+        // 2. Check enabled JS extensions first (skip github-release resolver for direct asset/archive URLs)
+        let direct_gh = is_direct_github_download_url(trimmed);
         if let Some((ext, payload)) = self.extensions.match_input(trimmed)? {
-            let client = self.current_download_client();
-            return self
-                .extensions
-                .resolve_with_extension(&ext, payload, client)
-                .await;
+            let skip_for_direct = direct_gh && ext.manifest.id == "veloce.github-release";
+            if !skip_for_direct {
+                let client = self.current_download_client();
+                match self
+                    .extensions
+                    .resolve_with_extension(&ext, payload, client)
+                    .await
+                {
+                    Ok(res) => return Ok(res),
+                    Err(err) => {
+                        if let Some(fallback_url) = extract_first_url(trimmed) {
+                            if fallback_url.starts_with("http://") || fallback_url.starts_with("https://") {
+                                warn!(
+                                    extension = %ext.manifest.id,
+                                    error = %err,
+                                    "Extension resolve failed, falling back to direct HTTP probe"
+                                );
+                            } else {
+                                return Err(err);
+                            }
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                }
+            }
         }
 
         // 2. Extract URL if user pasted descriptive text containing a link
@@ -472,6 +535,10 @@ impl VeloceEngine {
         let benches = self.get_mirror_benchmarks();
         let client = self.current_download_client();
         download_managed_ffmpeg(&client, &self.paths.data_dir, &prefs.github_mirror, &benches).await
+    }
+
+    pub fn uninstall_managed_ffmpeg(&self) -> VeloceResult<FfmpegStatus> {
+        uninstall_managed_ffmpeg(&self.paths.data_dir)
     }
 
     pub fn list_vault_accounts(&self) -> VeloceResult<Vec<VaultAccountSummary>> {
@@ -830,36 +897,47 @@ impl VeloceEngine {
         let dir = Path::new(&task.save_dir);
         let final_path = dir.join(&task.filename);
         let safe_name = validate_explicit_basename(&task.filename).is_ok_and(|s| s == task.filename);
-        if let Some(temp) = task.temp_path.as_deref() {
+        let verified_temp = task.temp_path.as_deref().and_then(|temp| {
             let path = Path::new(temp);
             let media_cache = dir.join(format!(".veloce-media-{}", task.id));
-            if matches!(task.protocol, TaskProtocol::Hls | TaskProtocol::Dash)
-                && path == media_cache && path.is_dir() && !path.is_symlink()
-            {
-                std::fs::remove_dir_all(path)?;
-            } else if task.protocol == TaskProtocol::Http && safe_name
-                && path == crate::naming::part_path_for(&final_path) && path.is_file() && !path.is_symlink()
-            {
-                std::fs::remove_file(path)?;
+            let is_media_temp = matches!(task.protocol, TaskProtocol::Hls | TaskProtocol::Dash)
+                && path == media_cache
+                && path.is_dir()
+                && !path.is_symlink();
+            let is_http_temp = task.protocol == TaskProtocol::Http
+                && safe_name
+                && path == crate::naming::part_path_for(&final_path)
+                && path.is_file()
+                && !path.is_symlink();
+            if is_media_temp || is_http_temp {
+                Some(path.to_path_buf())
+            } else {
+                None
             }
-        }
+        });
 
-        // An unfinished task has only a proposed output name, never ownership of that file.
-        if delete_files && task.status == TaskStatus::Completed {
-            if !safe_name || task.protocol == TaskProtocol::Bt || task.completed_at.is_none() {
-                return Err(VeloceError::InvalidState("无法确认文件归属，请仅移除记录".into()));
+        // An unfinished task has only a proposed output name, never ownership of `final_path`.
+        if delete_files {
+            if task.status == TaskStatus::Completed {
+                if !safe_name || task.protocol == TaskProtocol::Bt || task.completed_at.is_none() {
+                    return Err(VeloceError::InvalidState("无法确认文件归属，请仅移除记录".into()));
+                }
+                let meta = std::fs::symlink_metadata(&final_path)?;
+                let changed = meta.modified().ok()
+                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                    .zip(task.completed_at)
+                    .is_some_and(|(m, done)| m.as_millis() as i64 > done + 2000);
+                if !meta.is_file() || task.total_bytes != Some(meta.len()) || changed {
+                    return Err(VeloceError::InvalidState("文件已变化，请核对后手动处理".into()));
+                }
+                trash_with_retry(&final_path).map_err(|e| {
+                    VeloceError::InvalidState(format!("无法移入回收站，已保留任务记录：{e}"))
+                })?;
+            } else if let Some(ref temp_path) = verified_temp {
+                trash_with_retry(temp_path).map_err(|e| {
+                    VeloceError::InvalidState(format!("无法将临时文件移入回收站，已保留任务记录：{e}"))
+                })?;
             }
-            let meta = std::fs::symlink_metadata(&final_path)?;
-            let changed = meta.modified().ok()
-                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                .zip(task.completed_at)
-                .is_some_and(|(m, done)| m.as_millis() as i64 > done + 2000);
-            if !meta.is_file() || task.total_bytes != Some(meta.len()) || changed {
-                return Err(VeloceError::InvalidState("文件已变化，请核对后手动处理".into()));
-            }
-            trash::delete(&final_path).map_err(|e| {
-                VeloceError::InvalidState(format!("无法移入回收站，已保留任务记录：{e}"))
-            })?;
         }
 
         self.db.delete_task(task_id)?;
@@ -1090,7 +1168,7 @@ impl VeloceEngine {
         let auto_cfg = prefs.automation.clone();
         let hook_client = client.clone();
 
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             let res = match task.protocol {
                 TaskProtocol::Bt => {
                     engine_c
@@ -1110,6 +1188,7 @@ impl VeloceEngine {
                         db: Arc::clone(&engine_c.db),
                         data_dir: engine_c.paths.data_dir.clone(),
                         metrics,
+                        global_limiter: Arc::clone(&engine_c.global_limiter),
                         user_agent: prefs.user_agent,
                         cancel: cancel.clone(),
                         finish_token,
@@ -1183,7 +1262,7 @@ impl VeloceEngine {
     fn spawn_ticker(self: &Arc<Self>) {
         let engine_c = Arc::clone(self);
         let cancel = self.shutdown_token.clone();
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(TICK_INTERVAL_MS));
             let factor = 1000 / TICK_INTERVAL_MS;
             let mut tick_count = 0u64;
@@ -1245,5 +1324,52 @@ impl VeloceEngine {
         info!("Shutting down Veloce engine gracefully");
         self.shutdown_token.cancel();
         let _ = self.pause_all();
+    }
+}
+
+pub(crate) fn is_direct_github_download_url(input: &str) -> bool {
+    let raw = extract_first_url(input).unwrap_or_else(|| input.trim().to_string());
+    let Ok(parsed) = url::Url::parse(&raw) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = parsed.path().to_ascii_lowercase();
+    if matches!(
+        host.as_str(),
+        "raw.githubusercontent.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    ) {
+        return true;
+    }
+    if host == "github.com" {
+        return path.contains("/releases/download/")
+            || path.contains("/archive/")
+            || path.contains("/raw/");
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_direct_github_download_url;
+
+    #[test]
+    fn github_direct_download_url_detection() {
+        assert!(is_direct_github_download_url(
+            "https://github.com/owner/repo/releases/download/v1.0.0/app.exe"
+        ));
+        assert!(is_direct_github_download_url(
+            "https://github.com/owner/repo/archive/refs/tags/v1.0.0.zip"
+        ));
+        assert!(is_direct_github_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123"
+        ));
+        assert!(!is_direct_github_download_url(
+            "https://github.com/owner/repo/releases"
+        ));
+        assert!(!is_direct_github_download_url(
+            "https://github.com/owner/repo"
+        ));
     }
 }

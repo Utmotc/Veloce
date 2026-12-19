@@ -8,6 +8,7 @@
     ResolvedResource,
   } from '../types';
   import { Tabs } from 'bits-ui';
+  import { animatePillPop } from '../motion';
   import {
     Dialog,
     Button,
@@ -18,30 +19,36 @@
     Slider,
     Checkbox,
     Switch,
-    Separator,
+    Tooltip,
+    CloseDotButton,
   } from './ui';
   import {
-    X,
     Link,
-    ListPlus,
+    Folder,
     FolderOpen,
+    Clipboard,
+    Info,
+    Download,
     Loader2,
     CheckCircle2,
     AlertCircle,
     ChevronDown,
-    ChevronUp,
     Sparkles,
     RefreshCw,
+    Tag,
+    Pencil,
+    SlidersHorizontal,
   } from 'lucide-svelte';
 
   interface Props {
     prefs: Preferences;
     initialUrl?: string | null;
     onClose: () => void;
+    onOpenSettings?: () => void;
     onCreated: (count: number) => void;
   }
 
-  let { prefs, initialUrl = null, onClose, onCreated }: Props = $props();
+  let { prefs, initialUrl = null, onClose, onOpenSettings, onCreated }: Props = $props();
 
   let mode = $state<'single' | 'batch'>('single');
   let urlInput = $state('');
@@ -63,14 +70,26 @@
   let referer = $state('');
   let showAdvanced = $state(false);
 
-  // Sync defaults from prefs on open
+  let initializedDefaults = false;
+  let presetBtnRefs = $state<Record<string, HTMLButtonElement | null>>({});
+
+  // Sync defaults from prefs once on open so user choices (like preset pills) are never overwritten
   $effect(() => {
-    if (!saveDir) saveDir = prefs.defaultDownloadDir;
-    maxConnections = prefs.defaultConnections;
-    autoCategorize = prefs.autoCategorize;
-    btStopSeeding = prefs.bt.stopSeedingOnComplete;
-    btMaxSeedRatio = prefs.bt.maxSeedRatio;
+    if (!initializedDefaults) {
+      saveDir = prefs.defaultDownloadDir;
+      maxConnections = prefs.defaultConnections;
+      autoCategorize = prefs.autoCategorize;
+      btStopSeeding = prefs.bt.stopSeedingOnComplete;
+      btMaxSeedRatio = prefs.bt.maxSeedRatio;
+      initializedDefaults = true;
+    }
   });
+
+  function selectDirectoryPreset(presetId: string, presetPath: string) {
+    saveDir = presetPath;
+    autoCategorize = false;
+    animatePillPop(presetBtnRefs[presetId]);
+  }
 
   let urlInputEl = $state<HTMLInputElement | null>(null);
   $effect(() => {
@@ -178,6 +197,15 @@
     if (!picked) return;
     urlInput = picked;
     await runProbe(picked);
+  }
+
+  async function pasteClipboardUrl() {
+    const text = await api.readClipboardText();
+    if (!text) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    urlInput = trimmed;
+    await runProbe(trimmed);
   }
 
   $effect(() => {
@@ -353,65 +381,75 @@
   }
 </script>
 
-<Dialog open={true} {onClose} maxWidth="max-w-[560px]">
+<Dialog open={true} {onClose} maxWidth="max-w-[492px]" class="rounded-[18px] overflow-hidden">
   <form onsubmit={handleSubmit} class="flex flex-col">
-    <!-- Header -->
-    <div class="px-5 py-3.5 flex items-center justify-between border-b border-[var(--border-subtle)]">
-      <Tabs.Root
-        value={mode}
-        onValueChange={(v) => (mode = v as 'single' | 'batch')}
-      >
-        <Tabs.List class="inline-flex p-[3px] rounded-[9px] bg-[var(--bg-pill)] border border-[var(--border-subtle)] shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)]">
-          <Tabs.Trigger
-            value="single"
-            class="px-2.5 h-[26px] rounded-[6px] text-[12px] inline-flex items-center gap-1.5 transition-all cursor-pointer outline-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] data-[state=active]:bg-[var(--bg-surface)] data-[state=active]:text-[var(--text-primary)] data-[state=active]:font-medium data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-          >
-            <Link size={12.5} />
-            <span>单个链接</span>
-          </Tabs.Trigger>
-          <Tabs.Trigger
-            value="batch"
-            class="px-2.5 h-[26px] rounded-[6px] text-[12px] inline-flex items-center gap-1.5 transition-all cursor-pointer outline-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] data-[state=active]:bg-[var(--bg-surface)] data-[state=active]:text-[var(--text-primary)] data-[state=active]:font-medium data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
-          >
-            <ListPlus size={12.5} />
-            <span>批量任务</span>
-          </Tabs.Trigger>
-        </Tabs.List>
-      </Tabs.Root>
+    <!-- Compact Header without top-left icon box, red close dot matching main window -->
+    <div class="px-5 py-4 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+      <div class="min-w-0">
+        <h2 class="text-[16px] font-bold text-[var(--text-primary)] leading-snug">新增下载任务</h2>
+        <p class="text-[11.5px] text-[var(--text-muted)] truncate mt-0.5">支持 HTTP / HTTPS / magnet:? 等多种协议</p>
+      </div>
 
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        onclick={onClose}
-        ariaLabel="关闭弹窗"
-      >
-        <X size={15} />
-      </Button>
+      <div class="flex items-center gap-3 shrink-0">
+        <Tabs.Root
+          value={mode}
+          onValueChange={(v) => (mode = v as 'single' | 'batch')}
+        >
+          <Tabs.List class="inline-flex p-[2px] rounded-full bg-[var(--bg-pill)] border border-[var(--border-subtle)]">
+            <Tabs.Trigger
+              value="single"
+              class="px-3 h-[26px] rounded-full text-[11.5px] inline-flex items-center gap-1 transition-all cursor-pointer outline-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] data-[state=active]:bg-[var(--bg-surface)] data-[state=active]:text-[var(--text-primary)] data-[state=active]:font-medium data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+            >
+              <span>单个</span>
+            </Tabs.Trigger>
+            <Tabs.Trigger
+              value="batch"
+              class="px-3 h-[26px] rounded-full text-[11.5px] inline-flex items-center gap-1 transition-all cursor-pointer outline-none text-[var(--text-secondary)] hover:text-[var(--text-primary)] data-[state=active]:bg-[var(--bg-surface)] data-[state=active]:text-[var(--text-primary)] data-[state=active]:font-medium data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.08)]"
+            >
+              <span>批量</span>
+            </Tabs.Trigger>
+          </Tabs.List>
+        </Tabs.Root>
+
+        <CloseDotButton onclick={onClose} ariaLabel="关闭弹窗" title="关闭弹窗" />
+      </div>
     </div>
 
     <!-- Body -->
-    <div class="p-5 space-y-4 max-h-[74vh] overflow-y-auto veloce-scroll">
+    <div class="px-5 py-4.5 space-y-4 max-h-[70vh] overflow-y-auto veloce-scroll bg-[var(--bg-elevated)]">
       {#if mode === 'single'}
-        <div class="space-y-1.5">
-          <label for="single-url" class="text-[12px] font-medium text-[var(--text-secondary)]">
-            下载链接
-          </label>
-          <div class="flex items-center gap-2">
-            <div class="relative flex-1">
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <label for="single-url" class="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)]">
+              <Link size={13.5} class="text-[var(--text-secondary)]" />
+              <span>下载链接</span>
+            </label>
+            <Button
+              variant="ghost"
+              size="xs"
+              onclick={pickTorrentFile}
+              class="h-6 px-2 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              title="选择本地 .torrent 种子文件"
+            >
+              选择 .torrent
+            </Button>
+          </div>
+          <div class="flex items-center gap-2.5">
+            <div class="relative flex-1 min-w-0">
               <Input
                 bind:el={urlInputEl}
                 id="single-url"
                 type="text"
                 bind:value={urlInput}
-                placeholder="粘贴 HTTP / HLS / DASH / magnet:? / .torrent 或分享口令…"
-                class="h-9.5 pl-3 pr-9 text-[13px]"
+                placeholder="粘贴 HTTP / HTTPS / DASH / magnet:? / torrent 或分享口令…"
+                class="h-[42px] rounded-full px-4 pr-10 text-[13px]"
               />
               {#if urlInput.trim()}
                 <Button
                   variant="ghost"
                   size="icon-xs"
                   onclick={() => runProbe(urlInput)}
-                  class="absolute right-1.5 top-1/2 -translate-y-1/2 w-6.5 h-6.5"
+                  class="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7"
                   title="重新探测"
                   ariaLabel="重新探测"
                 >
@@ -422,11 +460,12 @@
             <Button
               variant="outline"
               size="default"
-              onclick={pickTorrentFile}
-              class="h-9.5 px-3 text-[12px]"
-              title="选择本地 .torrent 种子文件"
+              onclick={pasteClipboardUrl}
+              class="h-[42px] px-4 rounded-full text-[12.5px]"
+              title="从剪贴板粘贴链接"
             >
-              种子
+              <Clipboard size={14} />
+              <span>粘贴</span>
             </Button>
           </div>
 
@@ -438,12 +477,20 @@
             </div>
           {:else if resolvedResource?.source === 'bt' && resolvedResource.bt}
             {@const bt = resolvedResource.bt}
-            <div class="rounded-xl p-3 bg-[var(--accent-soft)]/50 border border-[var(--accent-border)] space-y-2.5 text-[11.5px]">
+            <div class="rounded-[14px] p-3 bg-[var(--accent-soft)]/50 border border-[var(--accent-border)] space-y-2.5 text-[11.5px]">
               <div class="flex items-center justify-between gap-2">
-                <span class="font-medium text-[var(--text-primary)] truncate" title={bt.name}>
-                  BitTorrent · {bt.name}
-                </span>
-                <Badge variant="default" size="xs">
+                <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Pencil size={12} class="shrink-0 text-[var(--accent)]" />
+                  <input
+                    type="text"
+                    value={customFilename || bt.name}
+                    oninput={(e) => (customFilename = e.currentTarget.value)}
+                    aria-label="编辑文件名"
+                    title="直接修改保存文件名"
+                    class="w-full min-w-0 bg-transparent border-b border-transparent hover:border-[var(--accent-border)] focus:border-[var(--accent)] outline-none font-medium text-[var(--text-primary)] truncate text-[12px] py-0.5"
+                  />
+                </div>
+                <Badge variant="default" size="xs" class="shrink-0">
                   {formatBytes(bt.totalBytes)} · {bt.files.length} 个文件
                 </Badge>
               </div>
@@ -511,17 +558,25 @@
             {@const m = resolvedResource.media}
             {@const videoTracks = m.tracks.filter((t) => t.kind !== 'audio')}
             {@const audioTracks = m.tracks.filter((t) => t.kind === 'audio')}
-            <div class="rounded-xl p-3 bg-[var(--accent-soft)]/50 border border-[var(--accent-border)] space-y-2.5 text-[11.5px]">
+            <div class="rounded-[14px] p-3 bg-[var(--accent-soft)]/50 border border-[var(--accent-border)] space-y-2.5 text-[11.5px]">
               <div class="flex items-center justify-between gap-2">
-                <span class="font-medium text-[var(--text-primary)]">
-                  原生流媒体 · {m.protocol.toUpperCase()} {m.isLive ? '(直播流)' : ''}
-                </span>
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                  <Pencil size={12} class="shrink-0 text-[var(--accent)]" />
+                  <input
+                    type="text"
+                    value={customFilename || m.suggestedFilename}
+                    oninput={(e) => (customFilename = e.currentTarget.value)}
+                    aria-label="编辑文件名"
+                    title="直接修改保存文件名"
+                    class="w-full min-w-0 bg-transparent border-b border-transparent hover:border-[var(--accent-border)] focus:border-[var(--accent)] outline-none font-medium text-[var(--text-primary)] truncate text-[12px] py-0.5"
+                  />
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
                   {#if m.encrypted}
                     <Badge variant="default" size="xs">AES-128</Badge>
                   {/if}
                   <Badge variant={m.ffmpegAvailable ? 'success' : 'secondary'} size="xs">
-                    {m.ffmpegAvailable ? 'FFmpeg 无损封装可用' : '无 FFmpeg (输出 TS)'}
+                    {m.ffmpegAvailable ? 'FFmpeg' : 'TS'}
                   </Badge>
                 </div>
               </div>
@@ -563,39 +618,44 @@
               {/if}
             </div>
           {:else if probeResult}
-            <div class="rounded-xl px-3 py-2 bg-[var(--accent-soft)]/60 border border-[var(--accent-border)] flex items-center justify-between gap-2 text-[11.5px]">
-              <div class="flex items-center gap-2 min-w-0">
+            <div class="rounded-[14px] px-3 py-2 bg-[var(--accent-soft)]/60 border border-[var(--accent-border)] flex items-center justify-between gap-2.5 text-[11.5px]">
+              <div class="flex items-center gap-2 min-w-0 flex-1">
                 <CheckCircle2 size={13.5} class="text-[var(--accent)] shrink-0" />
-                <span class="font-medium text-[var(--text-primary)] truncate" title={probeResult.filename}>
-                  {probeResult.filename}
-                </span>
+                <input
+                  type="text"
+                  value={customFilename || probeResult.filename}
+                  oninput={(e) => (customFilename = e.currentTarget.value)}
+                  aria-label="编辑文件名"
+                  title="点击直接修改文件名，不修改则使用默认文件名"
+                  class="w-full min-w-0 bg-transparent border-b border-transparent hover:border-[var(--accent-border)] focus:border-[var(--accent)] outline-none font-medium text-[var(--text-primary)] text-[12px] py-0.5"
+                />
+                <Pencil size={11} class="shrink-0 text-[var(--text-muted)]" />
               </div>
-              <div class="flex items-center gap-2 shrink-0 tabular-nums text-[var(--text-secondary)]">
+              <div class="flex items-center gap-1.5 shrink-0 tabular-nums text-[var(--text-secondary)]">
                 <span>{formatBytes(probeResult.totalBytes)}</span>
                 <Badge variant="default" size="xs">
-                  {probeResult.resumable ? '支持多线程续传' : '单流模式'}
+                  {probeResult.resumable ? '续传' : '单流'}
                 </Badge>
               </div>
             </div>
           {:else if probeError}
-            <div class="rounded-xl px-3 py-2 bg-[var(--danger-soft)] border border-[var(--danger-border)] flex items-center gap-2 text-[11.5px] text-[var(--danger)]">
-              <AlertCircle size={13.5} class="shrink-0" />
-              <span class="truncate" title={probeError}>预探测未成功（仍可直接尝试下载）：{probeError}</span>
+            <div class="rounded-[14px] px-3 py-2 bg-[var(--danger-soft)] border border-[var(--danger-border)] space-y-1.5 text-[11.5px] text-[var(--danger)]">
+              <div class="flex items-center gap-2">
+                <AlertCircle size={13.5} class="shrink-0" />
+                <span class="truncate" title={probeError}>预探测未成功（仍可直接下载）：{probeError}</span>
+              </div>
+              <div class="flex items-center gap-1.5 text-[var(--text-primary)]">
+                <Pencil size={11} class="shrink-0 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  bind:value={customFilename}
+                  placeholder="可选：手动指定保存文件名"
+                  aria-label="编辑文件名"
+                  class="w-full min-w-0 bg-transparent border-b border-[var(--border-strong)] focus:border-[var(--accent)] outline-none text-[12px] py-0.5"
+                />
+              </div>
             </div>
           {/if}
-        </div>
-
-        <!-- Custom Filename -->
-        <div class="space-y-1.5">
-          <label for="custom-name" class="text-[12px] font-medium text-[var(--text-secondary)]">
-            保存文件名 <span class="text-[var(--text-muted)] font-normal">（可选，留空使用探测名）</span>
-          </label>
-          <Input
-            id="custom-name"
-            type="text"
-            bind:value={customFilename}
-            placeholder={probeResult?.filename || '自动识别文件名'}
-          />
         </div>
       {:else}
         <div class="space-y-1.5">
@@ -645,119 +705,144 @@
         {/if}
       {/if}
 
-      <!-- Destination Folder + Auto Categorize -->
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between">
-          <label for="save-dir" class="text-[12px] font-medium text-[var(--text-secondary)]">
-            保存到目录
-          </label>
-          <div class="inline-flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
-            <Switch bind:checked={autoCategorize} ariaLabel="按文件类型自动归类" />
-            <span>按文件类型自动归类</span>
+      <!-- Quick Directory Preset Tags (merged cleanly with Auto-Categorize) -->
+      {#if prefs.directoryPresets && prefs.directoryPresets.length > 0}
+        <div class="space-y-1.5">
+          <div class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+            <Tag size={12} />
+            <span>快捷目录标签</span>
+            {#if autoCategorize}
+              <span class="text-[11px] opacity-80">（点击后将关闭本任务自动归类）</span>
+            {/if}
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            {#each prefs.directoryPresets as preset (preset.id)}
+              {@const selectedPreset = !autoCategorize && saveDir.trim() === preset.path.trim()}
+              <button
+                bind:this={presetBtnRefs[preset.id]}
+                type="button"
+                onclick={() => selectDirectoryPreset(preset.id, preset.path)}
+                title={preset.path}
+                class="h-[28px] px-3 rounded-full text-[12px] font-medium border transition-colors cursor-pointer inline-flex items-center gap-1 {selectedPreset
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-[0_2px_8px_-2px_var(--accent-glow)]'
+                  : 'bg-[var(--bg-pill)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'}"
+              >
+                <span>{preset.name}</span>
+              </button>
+            {/each}
           </div>
         </div>
-        <div class="flex items-center gap-2">
+      {/if}
+
+      <!-- Destination Folder + Auto Categorize -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <label for="save-dir" class="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)]">
+            <Folder size={13.5} class="text-[var(--text-secondary)]" />
+            <span>保存到目录</span>
+          </label>
+          <div class="inline-flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+            <Switch bind:checked={autoCategorize} ariaLabel="按文件类型自动归类" />
+            <span>自动归类</span>
+            <Tooltip text="开启后按文件扩展名规则自动存放；点击上方快捷标签会覆盖为指定目录">
+              <Info size={13.5} class="text-[var(--text-muted)] cursor-help" />
+            </Tooltip>
+          </div>
+        </div>
+        <div class="flex items-center gap-2.5">
           <Input
             id="save-dir"
             type="text"
             bind:value={saveDir}
             disabled={autoCategorize}
-            class="flex-1"
+            class="flex-1 h-[42px] rounded-full px-4 text-[13px]"
           />
           <Button
             variant="outline"
             size="default"
             onclick={chooseDir}
+            class="h-[42px] px-4 rounded-full text-[12.5px]"
           >
-            <FolderOpen size={13.5} />
+            <FolderOpen size={14} />
             <span>选择</span>
           </Button>
         </div>
       </div>
 
-      <!-- Expandable Advanced Options -->
-      <Separator />
-      <div>
-        <Button
-          variant="ghost"
-          size="xs"
-          onclick={() => (showAdvanced = !showAdvanced)}
-          class="px-1 -ml-1 text-[12px] font-normal"
-        >
-          {#if showAdvanced}
-            <ChevronUp size={13.5} />
-          {:else}
-            <ChevronDown size={13.5} />
-          {/if}
-          <span>高级参数（线程数、单任务限速、Referer）</span>
-        </Button>
-
-        {#if showAdvanced}
-          <div class="mt-3 grid grid-cols-2 gap-3 animate-fade">
-            <div class="space-y-1.5">
-              <div class="text-[11.5px] text-[var(--text-secondary)] flex justify-between items-center">
-                <span>动态分片连接数</span>
-                <Badge variant="soft" size="xs">{maxConnections}</Badge>
-              </div>
-              <Slider min={1} max={32} bind:value={maxConnections} />
+      <!-- Expandable Advanced Options Panel (toggled from bottom-left footer button) -->
+      {#if showAdvanced}
+        <div class="rounded-[18px] p-4 bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] grid grid-cols-2 gap-3.5 animate-fade">
+          <div class="space-y-1.5">
+            <div class="text-[11.5px] text-[var(--text-secondary)] flex justify-between items-center">
+              <span>动态分片连接数</span>
+              <Badge variant="soft" size="xs">{maxConnections}</Badge>
             </div>
-
-            <div class="space-y-1.5">
-              <label for="speed-limit" class="text-[11.5px] text-[var(--text-secondary)]">
-                单任务限速 (KB/s，0 为不限)
-              </label>
-              <Input
-                id="speed-limit"
-                type="number"
-                min="0"
-                step="128"
-                bind:value={speedLimitKbps}
-                class="h-8 text-[12px] tabular-nums"
-              />
-            </div>
-
-            <div class="col-span-2 space-y-1.5">
-              <label for="referer-input" class="text-[11.5px] text-[var(--text-secondary)]">
-                Referer（可选，部分防盗链站点需要）
-              </label>
-              <Input
-                id="referer-input"
-                type="text"
-                bind:value={referer}
-                placeholder="https://..."
-                class="h-8 text-[12px]"
-              />
-            </div>
+            <Slider min={1} max={32} bind:value={maxConnections} />
           </div>
-        {/if}
-      </div>
+
+          <div class="space-y-1.5">
+            <label for="speed-limit" class="block text-[11.5px] text-[var(--text-secondary)]">
+              单任务限速 (KB/s，0 为不限)
+            </label>
+            <Input
+              id="speed-limit"
+              type="number"
+              min="0"
+              step="128"
+              bind:value={speedLimitKbps}
+              class="h-8 text-[12px] tabular-nums bg-[var(--bg-surface)]"
+            />
+          </div>
+
+          <div class="col-span-2 space-y-1.5">
+            <label for="referer-input" class="block text-[11.5px] text-[var(--text-secondary)]">
+              Referer（可选，部分防盗链站点需要）
+            </label>
+            <Input
+              id="referer-input"
+              type="text"
+              bind:value={referer}
+              placeholder="https://..."
+              class="h-8 text-[12px] bg-[var(--bg-surface)]"
+            />
+          </div>
+        </div>
+      {/if}
 
       {#if submitError}
-        <div class="rounded-xl px-3 py-2 bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[12px] text-[var(--danger)]">
+        <div class="rounded-[14px] px-3 py-2 bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[12px] text-[var(--danger)]">
           {submitError}
         </div>
       {/if}
     </div>
 
-    <Separator />
-
-    <!-- Footer -->
-    <div class="px-5 py-3.5 flex items-center justify-end gap-2 bg-[var(--bg-sidebar)]/60">
+    <!-- Compact Footer: Advanced toggle on left, Start Download on right (no Settings or Cancel buttons) -->
+    <div class="px-5 py-3.5 flex items-center justify-between gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
       <Button
-        variant="ghost"
-        size="sm"
-        onclick={onClose}
+        variant={showAdvanced ? 'secondary' : 'outline'}
+        size="default"
+        onclick={() => (showAdvanced = !showAdvanced)}
+        class="h-[38px] px-4 rounded-full text-[12.5px]"
       >
-        取消
+        <SlidersHorizontal size={13.5} />
+        <span>高级参数</span>
+        <ChevronDown
+          size={13.5}
+          class="transition-transform duration-150 {showAdvanced ? 'rotate-180' : ''}"
+        />
       </Button>
+
       <Button
         type="submit"
         variant="primary"
-        size="sm"
+        size="default"
         disabled={submitting || (mode === 'single' ? !urlInput.trim() : batchPreviews.length === 0)}
+        class="h-[38px] px-6 rounded-full text-[12.5px]"
       >
         {#if submitting}
-          <Loader2 size={13.5} class="animate-spin" />
+          <Loader2 size={14} class="animate-spin" />
+        {:else}
+          <Download size={14} />
         {/if}
         <span>{mode === 'single' ? '开始下载' : `批量加入 (${batchPreviews.length})`}</span>
       </Button>

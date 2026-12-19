@@ -12,3 +12,4 @@ export { default as Dialog } from './Dialog.svelte';
 export { default as Tooltip } from './Tooltip.svelte';
 export { default as Separator } from './Separator.svelte';
 export { default as SpeedNumber } from './SpeedNumber.svelte';
+export { default as CloseDotButton } from './CloseDotButton.svelte';

@@ -9,7 +9,7 @@
   <body>
     <header class="header">
       <div class="brand">
-        <div class="logo">V</div>
+        <img class="logo-img" src="icons/icon32.png" alt="Veloce" />
         <span>Veloce Connect</span>
       </div>
       <div id="statusBadge" class="badge offline">检测中…</div>
@@ -38,8 +38,8 @@
 
     <main id="tabSettings" class="panel hidden">
       <div class="field">
-        <label for="tokenInput">API Token（从 Veloce 设置 → 接口与自动化复制）</label>
-        <input id="tokenInput" type="password" placeholder="粘贴 64 位 API Token" />
+        <label for="tokenInput">连接密钥（已支持与 Veloce 桌面端自动配对，留空即可）</label>
+        <input id="tokenInput" type="password" placeholder="自动连接无需手动填写" />
       </div>
       <div class="row">
         <div class="field flex1">

@@ -1,7 +1,7 @@
 use crate::error::{VeloceError, VeloceResult};
 use crate::types::{
-    ApiConfig, AutoExtractConfig, AutomationConfig, BtConfig, CloseBehavior, GithubMirrorConfig,
-    Preferences, ProxyConfig, UpdaterConfig,
+    ApiConfig, AutoExtractConfig, AutomationConfig, BtConfig, CloseBehavior, FloatingOrbConfig,
+    GithubMirrorConfig, Preferences, ProxyConfig, UpdaterConfig,
 };
 use std::path::{Path, PathBuf};
 
@@ -74,10 +74,10 @@ pub fn default_preferences() -> Preferences {
         accent_color: "zinc".to_string(),
         appearance: None,
         user_agent: format!("Veloce/{} (Modern Download Manager)", env!("CARGO_PKG_VERSION")),
-        close_behavior: CloseBehavior::MinimizeToTray,
+        close_behavior: CloseBehavior::Ask,
         lightweight_mode: true,
         show_tray_speed: true,
-        toast_progress_enabled: true,
+        toast_progress_enabled: false,
         keep_awake: true,
         clipboard_monitor: true,
         proxy: ProxyConfig::default(),
@@ -88,6 +88,15 @@ pub fn default_preferences() -> Preferences {
         auto_extract: AutoExtractConfig::default(),
         updater: UpdaterConfig::default(),
         floating_orb_enabled: false,
+        floating_orb: FloatingOrbConfig::default(),
+        directory_presets: Vec::new(),
+        clipboard_auto_open: true,
+        intercepted_browsers: vec![
+            "chrome".to_string(),
+            "edge".to_string(),
+            "firefox".to_string(),
+        ],
+        auto_start_silent: false,
     }
 }
 

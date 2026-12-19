@@ -1,10 +1,13 @@
 mod clipboard;
+mod context_menu;
 mod floating_orb;
+mod handoff_window;
 mod lifecycle;
 mod login_window;
 mod notify;
 mod power;
 mod protocol;
+mod single_instance;
 mod tray;
 
 use clipboard::{spawn_clipboard_monitor, ClipboardDetectedPayload};
@@ -32,9 +35,11 @@ pub(crate) struct AppState {
     pub power: Arc<PowerManager>,
     pub bg_cancel: CancellationToken,
     pub pending_clipboard_url: Mutex<Option<ClipboardDetectedPayload>>,
+    pub ignored_clipboard_url: Mutex<Option<String>>,
     pub pending_external_open: Mutex<Option<String>>,
     pub pending_handoffs: Mutex<Vec<PendingHandoffPayload>>,
     pub api_server: Mutex<Option<Arc<LocalApiServer>>>,
+    pub instance_guard: Mutex<Option<single_instance::DesktopInstanceGuard>>,
 }
 
 #[tauri::command]
@@ -54,7 +59,7 @@ fn extract_task_archive(state: State<'_, AppState>, task_id: String) -> Result<E
 }
 
 #[tauri::command]
-fn toggle_floating_orb(
+async fn toggle_floating_orb(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     show: bool,
@@ -63,13 +68,225 @@ fn toggle_floating_orb(
     let mut prefs = state.engine.preferences();
     if prefs.floating_orb_enabled != show {
         prefs.floating_orb_enabled = show;
-        let _ = state.engine.update_preferences(prefs);
+        let updated = state.engine.update_preferences(prefs).map_err(|e| e.to_string())?;
+        let _ = app.emit("veloce://preferences-updated", &updated);
     }
     Ok(())
 }
 
 #[tauri::command]
-fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
+async fn show_floating_orb_context_menu(app: tauri::AppHandle) -> Result<(), String> {
+    floating_orb::show_floating_orb_context_menu(&app)
+}
+
+#[tauri::command]
+fn get_context_menu_payload(app: tauri::AppHandle) -> Option<context_menu::ContextMenuPayload> {
+    context_menu::get_context_menu_payload(&app)
+}
+
+#[tauri::command]
+async fn execute_context_menu_action(app: tauri::AppHandle, action: String) -> Result<(), String> {
+    context_menu::execute_context_menu_action(&app, &action)
+}
+
+#[tauri::command]
+async fn hide_context_menu(app: tauri::AppHandle) {
+    context_menu::hide_context_menu(&app);
+}
+
+#[tauri::command]
+async fn hide_handoff_window(app: tauri::AppHandle) {
+    handoff_window::hide_handoff_window(&app);
+}
+
+#[tauri::command]
+fn sync_theme_icons(app: tauri::AppHandle, is_dark: bool) {
+    tray::sync_theme_icons(&app, is_dark);
+}
+
+#[tauri::command]
+async fn confirm_window_close(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+    remember: bool,
+) -> Result<(), String> {
+    let choice = if action == "exit" {
+        veloce_core::CloseBehavior::Exit
+    } else {
+        veloce_core::CloseBehavior::MinimizeToTray
+    };
+    let mut prefs = state.engine.preferences();
+    if remember {
+        prefs.close_behavior = choice;
+        let updated = state
+            .engine
+            .update_preferences(prefs.clone())
+            .map_err(|e| e.to_string())?;
+        let _ = app.emit("veloce://preferences-updated", &updated);
+    }
+    match choice {
+        veloce_core::CloseBehavior::Exit => {
+            lifecycle::request_app_exit(&app);
+        }
+        _ => {
+            lifecycle::minimize_main_to_tray_or_exit(&app, prefs.lightweight_mode);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_browser_extension_dir(app: tauri::AppHandle) -> Result<String, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res) = app.path().resource_dir() {
+        candidates.push(res.join("extensions").join("browser"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("extensions").join("browser"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("extensions").join("browser"));
+    }
+    let found = candidates
+        .into_iter()
+        .find(|p| p.is_dir())
+        .ok_or_else(|| "未找到 extensions/browser 扩展目录，请确保软件完整解压/安装".to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&found)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&found)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&found)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(found.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn detect_installed_browsers() -> Vec<String> {
+    let mut found = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        let pf = std::env::var("ProgramFiles").unwrap_or_default();
+        let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let checks: Vec<(&str, Vec<String>)> = vec![
+            (
+                "chrome",
+                vec![
+                    format!(r"{pf}\Google\Chrome\Application\chrome.exe"),
+                    format!(r"{pf86}\Google\Chrome\Application\chrome.exe"),
+                    format!(r"{local}\Google\Chrome\Application\chrome.exe"),
+                ],
+            ),
+            (
+                "edge",
+                vec![
+                    format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
+                    format!(r"{pf}\Microsoft\Edge\Application\msedge.exe"),
+                ],
+            ),
+            (
+                "firefox",
+                vec![
+                    format!(r"{pf}\Mozilla Firefox\firefox.exe"),
+                    format!(r"{pf86}\Mozilla Firefox\firefox.exe"),
+                ],
+            ),
+            (
+                "brave",
+                vec![
+                    format!(r"{pf}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+                    format!(r"{local}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+                ],
+            ),
+            ("arc", vec![format!(r"{local}\Arc\Arc.exe")]),
+            (
+                "opera",
+                vec![
+                    format!(r"{local}\Programs\Opera\opera.exe"),
+                    format!(r"{local}\Programs\Opera GX\opera.exe"),
+                ],
+            ),
+            (
+                "vivaldi",
+                vec![
+                    format!(r"{local}\Vivaldi\Application\vivaldi.exe"),
+                    format!(r"{pf}\Vivaldi\Application\vivaldi.exe"),
+                ],
+            ),
+        ];
+        for (id, paths) in checks {
+            if paths.iter().any(|p| !p.is_empty() && PathBuf::from(p).is_file()) {
+                found.push(id.to_string());
+            }
+        }
+    }
+    found
+}
+
+#[tauri::command]
+fn read_clipboard_text() -> Option<String> {
+    clipboard::read_clipboard_unicode_text()
+}
+
+#[tauri::command]
+fn ignore_clipboard_url(state: State<'_, AppState>, url: String) {
+    if let Ok(mut slot) = state.ignored_clipboard_url.lock() {
+        *slot = Some(url.trim().to_string());
+    }
+}
+
+#[tauri::command]
+fn open_local_path(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("文件不存在: {}", target.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &target.to_string_lossy()])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
     lifecycle::show_or_recreate_main_window(&app).map_err(|e| e.to_string())
 }
 
@@ -231,6 +448,14 @@ async fn install_managed_ffmpeg(state: State<'_, AppState>) -> Result<FfmpegStat
 }
 
 #[tauri::command]
+fn uninstall_managed_ffmpeg(state: State<'_, AppState>) -> Result<FfmpegStatus, String> {
+    state
+        .engine
+        .uninstall_managed_ffmpeg()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_vault_accounts(state: State<'_, AppState>) -> Result<Vec<VaultAccountSummary>, String> {
     state
         .engine
@@ -290,7 +515,7 @@ fn import_vault_backup(
 }
 
 #[tauri::command]
-fn open_login_window(
+async fn open_login_window(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     url: String,
@@ -300,7 +525,7 @@ fn open_login_window(
 }
 
 #[tauri::command]
-fn capture_login_cookies(
+async fn capture_login_cookies(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     site_key: String,
@@ -319,7 +544,7 @@ fn capture_login_cookies(
 }
 
 #[tauri::command]
-fn close_login_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn close_login_window(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     login_window::close_login_window(&app, &state.engine)
 }
 
@@ -524,14 +749,29 @@ fn get_preferences(state: State<'_, AppState>) -> Preferences {
 }
 
 #[tauri::command]
-fn update_preferences(
+async fn update_preferences(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
-    prefs: Preferences,
+    mut prefs: Preferences,
 ) -> Result<Preferences, String> {
-    state
+    prefs.floating_orb.opacity = prefs.floating_orb.opacity.clamp(50, 100);
+    let prev_auto_start = state.engine.preferences().auto_start_silent;
+    let updated = state
         .engine
         .update_preferences(prefs)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if prev_auto_start != updated.auto_start_silent {
+        protocol::sync_auto_start_registry(updated.auto_start_silent)?;
+    }
+    let has_active = state
+        .engine
+        .get_snapshot()
+        .map(|s| s.active_count + s.queued_count > 0)
+        .unwrap_or(false);
+    floating_orb::sync_floating_orb(&app, updated.floating_orb_enabled, &updated.floating_orb, has_active);
+    tray::sync_theme_icons_for_pref(&app, &updated.theme);
+    let _ = app.emit("veloce://preferences-updated", &updated);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -701,21 +941,8 @@ fn resolve_extension_handoff(
 }
 
 #[tauri::command]
-fn quit_app(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    lifecycle: State<'_, AppLifecycleState>,
-) {
-    lifecycle.set_exiting(true);
-    state.bg_cancel.cancel();
-    if let Ok(mut srv) = state.api_server.lock() {
-        if let Some(s) = srv.take() {
-            s.shutdown();
-        }
-    }
-    state.engine.shutdown();
-    power::set_keep_awake(false);
-    app.exit(0);
+fn quit_app(app: tauri::AppHandle) {
+    lifecycle::request_app_exit(&app);
 }
 
 #[tauri::command]
@@ -800,8 +1027,35 @@ fn open_task_file(save_dir: String, filename: String) -> Result<(), String> {
     }
 }
 
+fn startup_error(message: &str) {
+    error!(%message, "Veloce startup failed");
+    let report = format!("Veloce {} 启动失败\n\n{message}", env!("CARGO_PKG_VERSION"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let logs = dir.join("logs");
+            if std::fs::create_dir_all(&logs).is_ok() {
+                let _ = std::fs::write(logs.join("startup-error.log"), &report);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let text: Vec<u16> = report.encode_utf16().chain([0]).collect();
+        let title: Vec<u16> = "Veloce".encode_utf16().chain([0]).collect();
+        // SAFETY: both buffers are NUL-terminated and live until MessageBoxW returns.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR); }
+    }
+}
+
 pub fn run() {
     let initial_open_arg = protocol::extract_open_arg_from_env();
+    let start_silent = protocol::has_silent_arg_from_env() && initial_open_arg.is_none();
+    if let Ok(paths) = AppPaths::discover() {
+        if single_instance::try_activate_existing(&paths.data_dir, initial_open_arg.as_deref()) {
+            return;
+        }
+    }
     if let Some(ref target) = initial_open_arg {
         if protocol::try_forward_open_to_running_instance(target) {
             return;
@@ -819,20 +1073,34 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppLifecycleState::new())
-        .setup(|app| {
-            let paths = AppPaths::discover().map_err(|e| std::io::Error::other(e.to_string()))?;
+        .setup(move |app| {
+            let fail = |reason: String| {
+                startup_error(&reason);
+                app.state::<AppLifecycleState>().set_exiting(true);
+                app.handle().exit(1);
+                Ok(())
+            };
+            let paths = match AppPaths::discover() {
+                Ok(paths) => paths,
+                Err(err) => return fail(format!("无法访问应用数据目录，请检查写入权限。\n{err}")),
+            };
             info!(
                 data_dir = %paths.data_dir.display(),
                 portable = paths.portable_mode,
                 "Starting Veloce core engine"
             );
 
-            let engine = tauri::async_runtime::block_on(async { VeloceEngine::start(paths) })
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            let location = paths.data_dir.clone();
+            notify::init_windows_notifications(&location);
+            let engine = match tauri::async_runtime::block_on(async { VeloceEngine::start(paths) }) {
+                Ok(engine) => engine,
+                Err(err) => return fail(format!("无法启动下载引擎。\n{}\n{err}", location.display())),
+            };
             let power_mgr = Arc::new(PowerManager::new());
             let bg_cancel = CancellationToken::new();
 
-            if let Err(err) = tray::setup_tray(app.handle()) {
+            let initial_theme = engine.preferences().theme.clone();
+            if let Err(err) = tray::setup_tray(app.handle(), &initial_theme) {
                 error!(error = %err, "Failed to initialize system tray icon");
             }
 
@@ -851,13 +1119,25 @@ pub fn run() {
                         msg = rx.recv() => match msg {
                             Ok(snapshot) => {
                                 let prefs = engine_c.preferences();
-                                let main_exists = app_handle.get_webview_window("main").is_some();
-                                let orb_exists = app_handle
-                                    .get_webview_window(floating_orb::FLOATING_ORB_LABEL)
-                                    .is_some();
+                                let main_window = app_handle.get_webview_window("main");
+                                let main_exists = main_window.is_some();
+                                let orb_exists = floating_orb::is_floating_orb_visible(&app_handle);
 
                                 if main_exists || orb_exists {
                                     let _ = app_handle.emit("veloce://snapshot", &snapshot);
+                                }
+
+                                let has_active = snapshot.active_count + snapshot.queued_count > 0;
+                                if prefs.floating_orb_enabled && prefs.floating_orb.auto_hide_when_idle {
+                                    let should_show_orb = has_active;
+                                    if orb_exists != should_show_orb {
+                                        floating_orb::sync_floating_orb(
+                                            &app_handle,
+                                            true,
+                                            &prefs.floating_orb,
+                                            has_active,
+                                        );
+                                    }
                                 }
 
                                 tray::update_tray_tooltip(
@@ -871,7 +1151,7 @@ pub fn run() {
                                 power_c.sync_keep_awake(should_keep_awake);
                                 power_c.observe_snapshot(&app_handle, &snapshot);
 
-                                notifier.process_snapshot(&snapshot, prefs.toast_progress_enabled);
+                                notifier.process_snapshot(&snapshot, false);
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -890,10 +1170,18 @@ pub fn run() {
                         list.push(payload.clone());
                     }
                 }
-                if let Err(err) = lifecycle::show_or_recreate_main_window(&notifier_handle) {
-                    error!(error = %err, "Failed to restore window for browser handoff");
-                }
-                let _ = notifier_handle.emit("veloce://extension-handoff", &payload);
+                let app_c = notifier_handle.clone();
+                let payload_c = payload.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = handoff_window::show_handoff_window(&app_c) {
+                        error!(error = %err, "Failed to open standalone handoff dialog");
+                    }
+                    let _ = app_c.emit_to(
+                        handoff_window::HANDOFF_WINDOW_LABEL,
+                        "veloce://extension-handoff",
+                        &payload_c,
+                    );
+                });
             });
 
             let open_handle = app.handle().clone();
@@ -925,28 +1213,77 @@ pub fn run() {
                 None
             };
 
-            if engine.preferences().floating_orb_enabled {
-                let _ = floating_orb::toggle_floating_orb(app.handle(), true);
-            }
-
+            let initial_prefs = engine.preferences();
+            let show_orb = initial_prefs.floating_orb_enabled;
+            let orb_cfg = initial_prefs.floating_orb.clone();
+            let initial_has_active = engine
+                .get_snapshot()
+                .map(|s| s.active_count + s.queued_count > 0)
+                .unwrap_or(false);
+            let instance_cancel = bg_cancel.clone();
+            app.manage(context_menu::ContextMenuState::default());
             app.manage(AppState {
                 engine,
                 power: power_mgr,
                 bg_cancel,
                 pending_clipboard_url: Mutex::new(None),
+                ignored_clipboard_url: Mutex::new(None),
                 pending_external_open: Mutex::new(initial_open_arg),
                 pending_handoffs: Mutex::new(Vec::new()),
                 api_server: Mutex::new(api_server),
+                instance_guard: Mutex::new(None),
             });
+            if start_silent {
+                info!("Launching Veloce silently into system tray");
+                lifecycle::init_webview_profile_only(app.handle());
+            } else if let Err(err) = lifecycle::create_main_window(app.handle()) {
+                return fail(format!("无法创建 WebView2 主窗口。\n{}\n{err}", location.display()));
+            }
+            match single_instance::start_listener(
+                app.handle().clone(),
+                location.clone(),
+                instance_cancel,
+            ) {
+                Ok(guard) => {
+                    if let Ok(mut slot) = app.state::<AppState>().instance_guard.lock() {
+                        *slot = Some(guard);
+                    }
+                }
+                Err(err) => {
+                    error!(error = %err, "Failed to start single-instance wake-up listener");
+                }
+            }
+            if show_orb {
+                floating_orb::sync_floating_orb(app.handle(), true, &orb_cfg, initial_has_active);
+            }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if let Some(state) = window.try_state::<AppState>() {
                     let prefs = state.engine.preferences();
                     handle_close_requested(window, api, prefs.close_behavior, prefs.lightweight_mode);
                 }
             }
+            tauri::WindowEvent::Resized(size) if window.label() == "main" => {
+                lifecycle::save_main_window_size(window.app_handle(), size.width, size.height);
+            }
+            tauri::WindowEvent::Moved(pos) if window.label() == floating_orb::FLOATING_ORB_LABEL => {
+                if let Some(state) = window.try_state::<AppState>() {
+                    let prefs = state.engine.preferences();
+                    if prefs.floating_orb.style != veloce_core::FloatingOrbStyle::Taskbar
+                        && window.is_visible().unwrap_or(false)
+                        && pos.x > -10000
+                        && pos.y > -10000
+                    {
+                        lifecycle::save_orb_position(&state.engine.paths().data_dir, pos.x, pos.y);
+                    }
+                }
+            }
+            tauri::WindowEvent::Focused(false) if window.label() == context_menu::CONTEXT_MENU_LABEL => {
+                context_menu::on_context_menu_focus_lost(window.app_handle());
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_app_info,
@@ -957,6 +1294,7 @@ pub fn run() {
             finish_live_recording,
             get_ffmpeg_status,
             install_managed_ffmpeg,
+            uninstall_managed_ffmpeg,
             list_vault_accounts,
             save_vault_account,
             get_vault_secret,
@@ -974,6 +1312,18 @@ pub fn run() {
             probe_bt_file,
             extract_task_archive,
             toggle_floating_orb,
+            show_floating_orb_context_menu,
+            get_context_menu_payload,
+            execute_context_menu_action,
+            hide_context_menu,
+            hide_handoff_window,
+            sync_theme_icons,
+            confirm_window_close,
+            open_browser_extension_dir,
+            detect_installed_browsers,
+            read_clipboard_text,
+            ignore_clipboard_url,
+            open_local_path,
             show_main_window,
             get_protocol_association_status,
             register_protocol_associations,
@@ -1022,7 +1372,7 @@ pub fn run() {
     let app = match builder.build(tauri::generate_context!()) {
         Ok(a) => a,
         Err(err) => {
-            error!(error = %err, "Fatal error building Veloce Tauri application");
+            startup_error(&format!("无法初始化桌面应用。\n{err}"));
             return;
         }
     };
@@ -1045,6 +1395,11 @@ pub fn run() {
                     if let Ok(mut srv) = state.api_server.lock() {
                         if let Some(s) = srv.take() {
                             s.shutdown();
+                        }
+                    }
+                    if let Ok(mut guard) = state.instance_guard.lock() {
+                        if let Some(g) = guard.take() {
+                            g.cleanup();
                         }
                     }
                     state.engine.shutdown();

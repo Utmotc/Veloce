@@ -6,23 +6,28 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, writeFileSync, mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
 const directory = resolve(process.argv[2]);
-const exe = join(directory, process.argv[3] ?? 'Veloce.exe');
-const cli = join(directory, 'veloce-cli.exe');
-assert.ok(existsSync(exe) && existsSync(cli));
+const desktopBinary = join(directory, process.argv[3] ?? 'Veloce.exe');
+const cliBinary = join(directory, 'veloce-cli.exe');
+assert.ok(existsSync(desktopBinary) && existsSync(cliBinary));
 const logDir = fileURLToPath(new URL('../logs/', import.meta.url));
 mkdirSync(logDir, {recursive:true});
 const scratch = mkdtempSync(join(logDir, 'veloce-ui-'));
-const env = { ...process.env, VELOCE_DATA_DIR: scratch, RUST_LOG:'warn' };
-const database = join(scratch, 'veloce.db');
+// Use the same folder discovery as a normal double-click. Only change the test copies.
+const env = { ...process.env, RUST_LOG:'warn' };
+delete env.VELOCE_DATA_DIR;
+delete env.WEBVIEW2_USER_DATA_FOLDER;
+const exe = join(scratch, 'Veloce.exe');
+const cli = join(scratch, 'veloce-cli.exe');
+const database = join(scratch, 'data', 'veloce.db');
 
 async function session(n) {
-  const profile = join(scratch,'webview-' + n);
+  const profile = join(scratch, 'data', 'webview2');
   const child = spawn(exe, [], { windowsHide:true, stdio:'ignore', env:{
-    ...env, WEBVIEW2_USER_DATA_FOLDER:profile,
+    ...env,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=0 --remote-debugging-address=127.0.0.1'
   }});
   const exited = once(child,'exit');
@@ -34,8 +39,12 @@ async function session(n) {
       if (!active) continue;
       const [port, endpoint] = readFileSync(active,'utf8').trim().split(/\r?\n/);
       if (!/^\d+$/.test(port) || !endpoint?.startsWith('/devtools/browser/')) continue;
-      browser = await chromium.connectOverCDP('ws://127.0.0.1:' + port + endpoint, {timeout:10000});
-      break;
+      try {
+        browser = await chromium.connectOverCDP('ws://127.0.0.1:' + port + endpoint, {timeout:3000});
+        break;
+      } catch {
+        // On restart the previous DevToolsActivePort may still be present briefly.
+      }
     }
     assert.ok(browser, 'No isolated WebView2 test session');
     const context=browser.contexts()[0];
@@ -43,7 +52,7 @@ async function session(n) {
     page.setDefaultTimeout(15000);
     const button=name=>page.getByRole('button',{name,exact:true});
     await button('设置').waitFor();
-    await page.getByText('v0.1.1',{exact:true}).waitFor();
+    await page.getByText('v ' + JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version,{exact:true}).waitFor();
     assert.match(page.url(), /^https?:\/\/tauri\.localhost/);
     if (n===1) {
       await button('设置').click();
@@ -51,10 +60,7 @@ async function session(n) {
       await button('靛紫').click();
       await button('宽松').click();
       await button('毛玻璃').click();
-      await button('保存更改').click();
-      await page.getByText('设置已保存',{exact:true}).waitFor();
-      await button('关闭通知').click();
-      await page.locator('[data-sonner-toast]').waitFor({state:'detached'});
+      await page.getByText('已自动保存',{exact:true}).waitFor();
       await button('关闭设置').click();
     }
     await page.waitForFunction(()=>document.documentElement.dataset.accent==='indigo');
@@ -72,6 +78,9 @@ async function session(n) {
 }
 
 try {
+  copyFileSync(desktopBinary, exe);
+  copyFileSync(cliBinary, cli);
+  writeFileSync(join(scratch,'portable.flag'), 'portable=true');
   // Initialize the schema without creating a real download.
   const init=spawnSync(cli,['download','invalid'],{env,windowsHide:true,timeout:20000});
   assert.ok(existsSync(database), init.stderr?.toString());
@@ -84,6 +93,7 @@ try {
   db.prepare("UPDATE preferences SET value_json=? WHERE key='app_preferences'").run(JSON.stringify(prefs));
   db.close();
   await session(1);
+  await delay(1300);
   await session(2);
 } finally {
   // WebView2 can flush the profile after the parent process exits.

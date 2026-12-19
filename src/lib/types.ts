@@ -1,6 +1,6 @@
 import type { UiAppearance } from './appearance.svelte';
 
-export type SettingsTab = 'general' | 'appearance' | 'network' | 'api' | 'vault' | 'bt' | 'schedule' | 'categories' | 'diagnostics';
+export type SettingsTab = 'general' | 'appearance' | 'categories' | 'browser' | 'floating_orb' | 'network' | 'schedule' | 'bt' | 'updates' | 'about' | 'vault' | 'api' | 'diagnostics';
 
 export type TaskProtocol = 'http' | 'hls' | 'dash' | 'bt';
 
@@ -139,7 +139,7 @@ export interface ProxyConfig {
   applyToUpdates: boolean;
 }
 
-export type CloseBehavior = 'minimize_to_tray' | 'exit';
+export type CloseBehavior = 'ask' | 'minimize_to_tray' | 'exit';
 
 export interface SpeedSchedule {
   id: string;
@@ -204,6 +204,7 @@ export interface ShutdownCountdownPayload {
 export interface ClipboardDetectedPayload {
   url: string;
   filenameHint: string;
+  autoOpen?: boolean;
 }
 
 export interface ApiConfig {
@@ -211,6 +212,7 @@ export interface ApiConfig {
   port: number;
   token: string;
   extensionConfirmDownloads: boolean;
+  extensionCancelCooldown: boolean;
 }
 
 export interface AutomationConfig {
@@ -237,10 +239,29 @@ export interface PendingHandoffPayload {
 
 export interface HandoffResolution {
   handoffId: string;
-  action: 'accept' | 'return_to_browser';
+  action: 'accept' | 'return_to_browser' | 'cancel';
   filename?: string | null;
   saveDir?: string | null;
   maxConnections?: number | null;
+}
+
+export type FloatingOrbStyle = 'bar' | 'circle' | 'taskbar';
+export type TaskbarSlot = 'left' | 'right';
+
+export interface FloatingOrbConfig {
+  style: FloatingOrbStyle;
+  taskbarSlot: TaskbarSlot;
+  alwaysOnTop: boolean;
+  showSpeed: boolean;
+  showTaskCount: boolean;
+  opacity: number;
+  autoHideWhenIdle: boolean;
+}
+
+export interface DirectoryPreset {
+  id: string;
+  name: string;
+  path: string;
 }
 
 export interface Preferences {
@@ -268,6 +289,11 @@ export interface Preferences {
   autoExtract: AutoExtractConfig;
   updater: UpdaterConfig;
   floatingOrbEnabled: boolean;
+  floatingOrb: FloatingOrbConfig;
+  directoryPresets: DirectoryPreset[];
+  clipboardAutoOpen: boolean;
+  interceptedBrowsers: string[];
+  autoStartSilent: boolean;
 }
 
 export type HashAlgorithm = 'sha256' | 'sha512' | 'sha1' | 'md5';
@@ -286,6 +312,22 @@ export interface AppInfo {
   dataDir: string;
   dbPath: string;
   apiBoundPort: number | null;
+  extensionConnected?: boolean;
+}
+
+export interface ContextMenuItem {
+  id: string;
+  label: string;
+  icon: string;
+  enabled: boolean;
+  checked: boolean;
+  danger: boolean;
+  separator: boolean;
+}
+
+export interface ContextMenuPayload {
+  kind: string;
+  items: ContextMenuItem[];
 }
 
 export type NavFilter = 'all' | 'active' | 'completed' | 'stopped';

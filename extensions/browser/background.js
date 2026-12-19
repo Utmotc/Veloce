@@ -16,17 +16,21 @@ const MAX_TAB_RESOURCES = 150;
 const ALT_CLICK_WINDOW_MS = 1800;
 
 let cachedPort = null;
+let cachedConfig = null;
 let lastAltClickAt = 0;
 const tabResources = new Map(); // tabId -> Map<url, resource>
 
 async function loadConfig() {
+  if (cachedConfig) return cachedConfig;
   const stored = await chrome.storage.local.get('config');
-  return { ...DEFAULT_CONFIG, ...(stored.config || {}) };
+  cachedConfig = { ...DEFAULT_CONFIG, ...(stored.config || {}) };
+  return cachedConfig;
 }
 
 async function saveConfig(next) {
   const merged = { ...DEFAULT_CONFIG, ...next };
   await chrome.storage.local.set({ config: merged });
+  cachedConfig = merged;
   cachedPort = null;
   return merged;
 }
@@ -55,10 +59,13 @@ async function clearDomainCooldown(domain) {
   await chrome.storage.local.set({ cooldowns });
 }
 
+const EXT_HEADERS = { 'X-Veloce-Extension': '1' };
+
 async function probePort(port) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 300);
+  const timer = setTimeout(() => ctrl.abort(), 1200);
   try {
+    // Simple GET avoids CORS preflight blocking on older/strict loopback policies.
     const resp = await fetch(`http://127.0.0.1:${port}/api/v1/health`, {
       signal: ctrl.signal,
     });
@@ -119,15 +126,89 @@ async function resumeBrowserDownload(url, filename) {
   }
 }
 
-async function sendHandoffToVeloce(port, cfg, payload) {
-  const resp = await fetch(`http://127.0.0.1:${port}/api/v1/extension/handoff`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Veloce-Token': cfg.token || '',
-    },
-    body: JSON.stringify(payload),
+async function autoPairWithVeloce(port, cfg) {
+  try {
+    // First try simple GET (no custom header -> no OPTIONS preflight needed on older desktop builds).
+    let resp = await fetch(`http://127.0.0.1:${port}/api/v1/extension/pair`, {
+      mode: 'cors',
+    });
+    if (resp.status === 403) {
+      // Fallback with explicit extension header if Chromium omitted Origin on GET.
+      resp = await fetch(`http://127.0.0.1:${port}/api/v1/extension/pair`, {
+        method: 'GET',
+        headers: EXT_HEADERS,
+        mode: 'cors',
+      });
+    }
+    if (!resp.ok) return cfg;
+    const data = await resp.json();
+    if (data && data.ok && data.token) {
+      return saveConfig({ ...cfg, token: data.token });
+    }
+  } catch {
+    // ignore pairing error
+  }
+  return cfg;
+}
+
+async function pingDesktopHeartbeat() {
+  try {
+    let cfg = await loadConfig();
+    if (!cfg.enabled) return;
+    const port = await discoverVeloce(cfg.basePort);
+    if (!port) return;
+    if (!cfg.token) {
+      cfg = await autoPairWithVeloce(port, cfg);
+    }
+    if (cfg.token) {
+      await fetch(`http://127.0.0.1:${port}/api/v1/tasks`, {
+        headers: { 'X-Veloce-Token': cfg.token },
+      }).catch(() => {});
+    }
+  } catch {
+    // ignore offline desktop
+  }
+}
+
+if (typeof chrome !== 'undefined' && chrome.alarms) {
+  chrome.alarms.create('veloce-heartbeat', { periodInMinutes: 0.5 });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === 'veloce-heartbeat') {
+      void pingDesktopHeartbeat();
+    }
   });
+}
+if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    void pingDesktopHeartbeat();
+  });
+}
+void pingDesktopHeartbeat();
+
+async function ensurePairedConfig(port, cfg) {
+  if (cfg.token) return cfg;
+  return autoPairWithVeloce(port, cfg);
+}
+
+async function sendHandoffToVeloce(port, cfg, payload) {
+  let activeCfg = await ensurePairedConfig(port, cfg);
+  const doPost = (tok) =>
+    fetch(`http://127.0.0.1:${port}/api/v1/extension/handoff`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Veloce-Token': tok || '',
+        'X-Veloce-Extension': '1',
+      },
+      body: JSON.stringify(payload),
+    });
+  let resp = await doPost(activeCfg.token);
+  if (resp.status === 401) {
+    activeCfg = await autoPairWithVeloce(port, activeCfg);
+    if (activeCfg.token) {
+      resp = await doPost(activeCfg.token);
+    }
+  }
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}`);
   }
@@ -144,12 +225,26 @@ chrome.downloads.onCreated.addListener(async (item) => {
     return;
   }
 
-  const cfg = await loadConfig();
-  if (!cfg.enabled || !cfg.interceptDownloads || !cfg.token) return;
+  // Fast-path pause BEFORE any async work so small/fast downloads cannot race ahead of takeover
+  const resumeNative = () => {
+    chrome.downloads.resume(item.id).catch(() => {});
+  };
+  let pausedForCheck = false;
+  if (!cachedConfig || (cachedConfig.enabled && cachedConfig.interceptDownloads)) {
+    pausedForCheck = true;
+    chrome.downloads.pause(item.id).catch(() => {});
+  }
+
+  let cfg = await loadConfig();
+  if (!cfg.enabled || !cfg.interceptDownloads) {
+    if (pausedForCheck) resumeNative();
+    return;
+  }
 
   // Alt+Click bypass
   if (Date.now() - lastAltClickAt < ALT_CLICK_WINDOW_MS) {
     lastAltClickAt = 0;
+    if (pausedForCheck) resumeNative();
     return;
   }
 
@@ -163,24 +258,39 @@ chrome.downloads.onCreated.addListener(async (item) => {
     }
   })();
 
-  // Check 5-minute root-domain cooldown
+  // Check 5-minute root-domain cooldown (only set when user explicitly returned download to browser)
   const cooldowns = await loadCooldowns();
   if (rootDomain && cooldowns[rootDomain] && cooldowns[rootDomain] > Date.now()) {
+    if (pausedForCheck) resumeNative();
     return;
   }
 
   // Site Glob rule
   const ruleAction = evalSiteRule(targetHost, cfg.siteRules);
-  if (ruleAction === 'skip') return;
+  if (ruleAction === 'skip') {
+    if (pausedForCheck) resumeNative();
+    return;
+  }
 
   // Minimum size filter (unless site rule explicitly forces intercept)
   if (ruleAction !== 'intercept' && cfg.minSizeMB > 0 && item.totalBytes > 0) {
-    if (item.totalBytes < cfg.minSizeMB * 1024 * 1024) return;
+    if (item.totalBytes < cfg.minSizeMB * 1024 * 1024) {
+      if (pausedForCheck) resumeNative();
+      return;
+    }
   }
 
-  // Check Veloce desktop availability; if offline, leave browser download untouched
+  // Check Veloce desktop availability; if offline, resume native browser download seamlessly
   const port = await discoverVeloce(cfg.basePort);
-  if (!port) return;
+  if (!port) {
+    if (pausedForCheck) resumeNative();
+    return;
+  }
+  cfg = await ensurePairedConfig(port, cfg);
+  if (!cfg.token) {
+    if (pausedForCheck) resumeNative();
+    return;
+  }
 
   // Cancel & erase browser native download immediately before handing off
   try {
@@ -208,8 +318,15 @@ chrome.downloads.onCreated.addListener(async (item) => {
     });
 
     if (result && result.action === 'returned_to_browser') {
-      await setDomainCooldown(rootDomain, result.cooldownSeconds || 300);
+      if (typeof result.cooldownSeconds === 'number' && result.cooldownSeconds > 0) {
+        await setDomainCooldown(rootDomain, result.cooldownSeconds);
+      }
       await resumeBrowserDownload(targetUrl, filenameHint);
+    } else if (result && result.action === 'cancelled') {
+      if (typeof result.cooldownSeconds === 'number' && result.cooldownSeconds > 0) {
+        await setDomainCooldown(rootDomain, result.cooldownSeconds);
+      }
+      // Explicitly cancelled: do NOT call resumeBrowserDownload
     }
   } catch (err) {
     console.warn('[Veloce Connect] Handoff failed, returning to browser:', err);
@@ -279,9 +396,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== 'veloce-download') return;
   const targetUrl = info.linkUrl || info.srcUrl;
   if (!targetUrl) return;
-  const cfg = await loadConfig();
+  let cfg = await loadConfig();
   const port = await discoverVeloce(cfg.basePort);
-  if (!port || !cfg.token) return;
+  if (!port) return;
+  cfg = await ensurePairedConfig(port, cfg);
+  if (!cfg.token) return;
   const cookie = cfg.forwardCookies ? await collectCookiesHeader(targetUrl) : '';
   await sendHandoffToVeloce(port, cfg, {
     url: targetUrl,
@@ -304,7 +423,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         break;
       }
       case 'getState': {
-        const cfg = await loadConfig();
+        let cfg = await loadConfig();
         const port = await discoverVeloce(cfg.basePort);
         const cooldowns = await loadCooldowns();
         const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -312,14 +431,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const cooldownUntil = rootDomain && cooldowns[rootDomain] ? cooldowns[rootDomain] : 0;
 
         let snapshot = null;
-        if (port && cfg.token) {
-          try {
-            const resp = await fetch(`http://127.0.0.1:${port}/api/v1/tasks`, {
-              headers: { 'X-Veloce-Token': cfg.token },
-            });
-            if (resp.ok) snapshot = await resp.json();
-          } catch {
-            snapshot = null;
+        if (port) {
+          cfg = await ensurePairedConfig(port, cfg);
+          if (cfg.token) {
+            try {
+              let resp = await fetch(`http://127.0.0.1:${port}/api/v1/tasks`, {
+                headers: { 'X-Veloce-Token': cfg.token, ...EXT_HEADERS },
+              });
+              if (resp.status === 401) {
+                cfg = await autoPairWithVeloce(port, cfg);
+                resp = await fetch(`http://127.0.0.1:${port}/api/v1/tasks`, {
+                  headers: { 'X-Veloce-Token': cfg.token, ...EXT_HEADERS },
+                });
+              }
+              if (resp.ok) snapshot = await resp.json();
+            } catch {
+              snapshot = null;
+            }
           }
         }
 
@@ -351,10 +479,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         break;
       }
       case 'sendToVeloce': {
-        const cfg = await loadConfig();
+        let cfg = await loadConfig();
         const port = await discoverVeloce(cfg.basePort);
-        if (!port || !cfg.token) {
-          sendResponse({ ok: false, error: '未连接到 Veloce 或未填写 API Token' });
+        if (!port) {
+          sendResponse({ ok: false, error: '未检测到运行中的 Veloce 桌面端' });
+          break;
+        }
+        cfg = await ensurePairedConfig(port, cfg);
+        if (!cfg.token) {
+          sendResponse({ ok: false, error: '自动配对失败，请确认 Veloce 已启动' });
           break;
         }
         const cookie = cfg.forwardCookies ? await collectCookiesHeader(msg.url) : '';
@@ -375,9 +508,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         break;
       }
       case 'taskControl': {
-        const cfg = await loadConfig();
+        let cfg = await loadConfig();
         const port = await discoverVeloce(cfg.basePort);
-        if (!port || !cfg.token) {
+        if (!port) {
+          sendResponse({ ok: false });
+          break;
+        }
+        cfg = await ensurePairedConfig(port, cfg);
+        if (!cfg.token) {
           sendResponse({ ok: false });
           break;
         }

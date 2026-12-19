@@ -1,17 +1,18 @@
 <script lang="ts">
   import { api } from '../api';
   import { formatBytes } from '../format';
-  import type { PendingHandoffPayload } from '../types';
-  import { Globe, FolderOpen, ArrowDownToLine, CornerUpLeft, X } from 'lucide-svelte';
-  import { Dialog, Button, Input, Slider, Badge, Separator } from './ui';
+  import type { PendingHandoffPayload, Preferences } from '../types';
+  import { Globe, FolderOpen, ArrowDownToLine, CornerUpLeft, Tag } from 'lucide-svelte';
+  import { Dialog, Button, Input, Slider, Badge, Separator, CloseDotButton } from './ui';
 
   interface Props {
     handoff: PendingHandoffPayload;
-    onResolved: (handoffId: string, action: 'accept' | 'return_to_browser') => void;
+    prefs?: Preferences;
+    onResolved: (handoffId: string, action: 'accept' | 'return_to_browser' | 'cancel') => void;
     onNotify: (msg: string, isError?: boolean) => void;
   }
 
-  let { handoff, onResolved, onNotify }: Props = $props();
+  let { handoff, prefs, onResolved, onNotify }: Props = $props();
 
   let filename = $state('');
   let saveDir = $state('');
@@ -38,7 +39,7 @@
     if (picked) saveDir = picked;
   }
 
-  async function decide(action: 'accept' | 'return_to_browser') {
+  async function decide(action: 'accept' | 'return_to_browser' | 'cancel') {
     busy = true;
     try {
       await api.resolveExtensionHandoff({
@@ -57,26 +58,22 @@
   }
 </script>
 
-<Dialog open={true} onClose={() => decide('return_to_browser')} maxWidth="max-w-[520px]">
+<Dialog open={true} onClose={() => decide('cancel')} maxWidth="max-w-[520px]">
   <div class="px-5 py-3.5 flex items-center justify-between border-b border-[var(--border-subtle)]">
     <div class="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--text-primary)]">
       <Globe size={15} class="text-[var(--accent)]" />
       <span>来自浏览器的下载请求</span>
     </div>
-    <Button
-      variant="ghost"
-      size="icon-xs"
+    <CloseDotButton
       disabled={busy}
-      onclick={() => decide('return_to_browser')}
-      title="归还给浏览器"
-      ariaLabel="归还给浏览器"
-    >
-      <X size={14} />
-    </Button>
+      onclick={() => decide('cancel')}
+      title="取消下载并关闭"
+      ariaLabel="取消下载并关闭"
+    />
   </div>
 
   <div class="p-5 space-y-4">
-    <div class="rounded-xl p-3 bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11.5px] space-y-1.5">
+    <div class="rounded-[18px] p-3.5 bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11.5px] space-y-1.5">
       <div class="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
         <span class="flex items-center gap-1.5">
           <span>来源站点：</span>
@@ -102,8 +99,31 @@
       />
     </div>
 
+    {#if prefs?.directoryPresets && prefs.directoryPresets.length > 0}
+      <div class="space-y-1.5">
+        <div class="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+          <Tag size={12} />
+          <span>快捷目录标签</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          {#each prefs.directoryPresets as preset (preset.id)}
+            <button
+              type="button"
+              onclick={() => (saveDir = preset.path)}
+              title={preset.path}
+              class="h-[26px] px-2.5 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer {saveDir.trim() === preset.path.trim()
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                : 'bg-[var(--bg-pill)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'}"
+            >
+              {preset.name}
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
     <div class="space-y-1.5">
-      <label for="hf-dir" class="text-[12px] font-medium text-[var(--text-secondary)]">保存目录</label>
+      <label for="hf-dir" class="block text-[12px] font-medium text-[var(--text-secondary)]">保存目录</label>
       <div class="flex items-center gap-2">
         <Input
           id="hf-dir"
@@ -139,10 +159,12 @@
       size="sm"
       disabled={busy}
       onclick={() => decide('return_to_browser')}
-      title="恢复浏览器原生下载，且该站点 5 分钟内不再弹窗接管"
+      title={prefs?.api?.extensionCancelCooldown
+        ? '恢复浏览器原生下载，且该站点 5 分钟内不再弹窗接管'
+        : '将本次下载交还给浏览器原生下载'}
     >
       <CornerUpLeft size={13} />
-      <span>归还浏览器下载（冷却 5 分钟）</span>
+      <span>{prefs?.api?.extensionCancelCooldown ? '改用浏览器下载（冷却 5 分钟）' : '改用浏览器下载'}</span>
     </Button>
 
     <Button

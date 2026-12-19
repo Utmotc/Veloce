@@ -9,6 +9,7 @@ import type {
   BtProbeResult,
   CategoryRule,
   ClipboardDetectedPayload,
+  ContextMenuPayload,
   CreateTaskRequest,
   DbIntegrityReport,
   DiagnosticExportResult,
@@ -46,11 +47,11 @@ export function createDefaultPreferences(): Preferences {
     verifyChunkSha256: true,
     theme: 'light',
     accentColor: 'zinc',
-    userAgent: 'Veloce/0.1.1',
-    closeBehavior: 'minimize_to_tray',
+    userAgent: 'Veloce/0.9.0',
+    closeBehavior: 'ask',
     lightweightMode: true,
     showTraySpeed: true,
-    toastProgressEnabled: true,
+    toastProgressEnabled: false,
     keepAwake: true,
     clipboardMonitor: true,
     proxy: {
@@ -71,6 +72,7 @@ export function createDefaultPreferences(): Preferences {
       port: 17890,
       token: '',
       extensionConfirmDownloads: true,
+      extensionCancelCooldown: false,
     },
     automation: {
       webhookEnabled: false,
@@ -101,6 +103,19 @@ export function createDefaultPreferences(): Preferences {
       autoCheck: false,
     },
     floatingOrbEnabled: false,
+    floatingOrb: {
+      style: 'bar',
+      taskbarSlot: 'left',
+      alwaysOnTop: true,
+      showSpeed: true,
+      showTaskCount: true,
+      opacity: 95,
+      autoHideWhenIdle: false,
+    },
+    directoryPresets: [],
+    clipboardAutoOpen: true,
+    interceptedBrowsers: ['chrome', 'edge', 'firefox'],
+    autoStartSilent: false,
   };
 }
 
@@ -112,7 +127,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        version: '0.1.1',
+        version: '0.9.0',
         portableMode: true,
         dataDir: './data',
         dbPath: './data/veloce.db',
@@ -284,10 +299,24 @@ export const api = {
   },
 
   async getPreferences(): Promise<Preferences> {
-    if (!isTauriRuntime()) {
-      return mockStore.getPrefs(createDefaultPreferences());
-    }
-    return invoke<Preferences>('get_preferences');
+    const defaults = createDefaultPreferences();
+    const raw = !isTauriRuntime()
+      ? mockStore.getPrefs(defaults)
+      : await invoke<Preferences>('get_preferences');
+    return {
+      ...defaults,
+      ...raw,
+      floatingOrb: {
+        ...defaults.floatingOrb,
+        ...(raw.floatingOrb ?? {}),
+      },
+      directoryPresets: Array.isArray(raw.directoryPresets) ? raw.directoryPresets : [],
+      clipboardAutoOpen:
+        typeof raw.clipboardAutoOpen === 'boolean' ? raw.clipboardAutoOpen : true,
+      interceptedBrowsers: Array.isArray(raw.interceptedBrowsers)
+        ? raw.interceptedBrowsers
+        : [...defaults.interceptedBrowsers],
+    };
   },
 
   async updatePreferences(prefs: Preferences): Promise<Preferences> {
@@ -369,9 +398,49 @@ export const api = {
     return invoke<PowerState>('cancel_shutdown');
   },
 
+  async confirmWindowClose(action: 'minimize_to_tray' | 'exit', remember: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('confirm_window_close', { action, remember });
+  },
+
+  async listenCloseConfirmRequested(cb: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen('veloce://close-confirm-requested', () => cb());
+  },
+
+  async showFloatingOrbContextMenu(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('show_floating_orb_context_menu');
+  },
+
+  async snapFloatingOrbToTaskbar(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('snap_floating_orb_to_taskbar');
+  },
+
+  async openBrowserExtensionDir(): Promise<string> {
+    if (!isTauriRuntime()) return 'extensions/browser';
+    return invoke<string>('open_browser_extension_dir');
+  },
+
+  async detectInstalledBrowsers(): Promise<string[]> {
+    if (!isTauriRuntime()) return ['chrome', 'edge'];
+    return invoke<string[]>('detect_installed_browsers');
+  },
+
   async takePendingClipboardUrl(): Promise<ClipboardDetectedPayload | null> {
     if (!isTauriRuntime()) return null;
     return invoke<ClipboardDetectedPayload | null>('take_pending_clipboard_url');
+  },
+
+  async ignoreClipboardUrl(url: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('ignore_clipboard_url', { url });
+  },
+
+  async openLocalPath(path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('open_local_path', { path });
   },
 
   async regenerateApiToken(): Promise<Preferences> {
@@ -460,6 +529,13 @@ export const api = {
 
   async installManagedFfmpeg(): Promise<FfmpegStatus> {
     return invoke<FfmpegStatus>('install_managed_ffmpeg');
+  },
+
+  async uninstallManagedFfmpeg(): Promise<FfmpegStatus> {
+    if (!isTauriRuntime()) {
+      return { available: false, source: 'none', path: null, version: null };
+    }
+    return invoke<FfmpegStatus>('uninstall_managed_ffmpeg');
   },
 
   // Phase 4: Credential Vault & Isolated Login Window
@@ -558,6 +634,22 @@ export const api = {
     await invoke('toggle_floating_orb', { show });
   },
 
+  async readClipboardText(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>('read_clipboard_text');
+    }
+    try {
+      return (await navigator.clipboard.readText()) || null;
+    } catch {
+      return null;
+    }
+  },
+
+  async listenPreferencesUpdated(cb: (prefs: Preferences) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<Preferences>('veloce://preferences-updated', (ev) => cb(ev.payload));
+  },
+
   async showMainWindow(): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke('show_main_window');
@@ -599,5 +691,35 @@ export const api = {
   async listenExternalOpen(cb: (target: string) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<string>('veloce://external-open', (ev) => cb(ev.payload));
+  },
+
+  async getContextMenuPayload(): Promise<ContextMenuPayload | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<ContextMenuPayload | null>('get_context_menu_payload');
+  },
+
+  async executeContextMenuAction(action: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('execute_context_menu_action', { action });
+  },
+
+  async hideContextMenu(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('hide_context_menu');
+  },
+
+  async listenContextMenuOpen(cb: (payload: ContextMenuPayload) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<ContextMenuPayload>('veloce://context-menu-open', (ev) => cb(ev.payload));
+  },
+
+  async hideHandoffWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('hide_handoff_window');
+  },
+
+  async syncThemeIcons(isDark: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('sync_theme_icons', { isDark });
   },
 };

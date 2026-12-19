@@ -5,7 +5,7 @@
   import { cubicOut } from 'svelte/easing';
   import { Toaster, toast as sonner } from 'svelte-sonner';
   import { Popover, Tooltip as BitsTooltip } from 'bits-ui';
-  import { api, createDefaultPreferences } from './lib/api';
+  import { api, createDefaultPreferences, isTauriRuntime } from './lib/api';
   import { detectFileKind, formatSpeed } from './lib/format';
   import { applyAppearanceToDom, initialAppearance, type AppearancePreview } from './lib/appearance.svelte';
   import type {
@@ -29,15 +29,15 @@
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import HandoffModal from './lib/components/HandoffModal.svelte';
   import ExtensionsView from './lib/components/ExtensionsView.svelte';
-  import { Button, Badge, SpeedNumber, Separator } from './lib/components/ui';
-  import { springPop } from './lib/motion';
+  import { Button, Badge, SpeedNumber, Separator, Dialog, Checkbox, CloseDotButton } from './lib/components/ui';
+  import { springPop, animateCardList } from './lib/motion';
   import {
-    ArrowDownToLine,
     Plus,
     Pause,
     Play,
-    Sparkles,
+    AlertCircle,
     AlertTriangle,
+    Info,
     Power,
     Clipboard,
     X,
@@ -77,9 +77,21 @@
   let selectedTaskId = $state<string | null>(null);
   let showNewModal = $state(false);
   let showSettings = $state(false);
+  let showCloseConfirm = $state(false);
+  let rememberCloseChoice = $state(false);
   let settingsInitialTab = $state<SettingsTab>('general');
   let speedPopoverOpen = $state(false);
   let searchInputEl = $state<HTMLInputElement | null>(null);
+
+  let taskListEl = $state<HTMLDivElement | null>(null);
+  let lastFilterKey = '';
+  $effect(() => {
+    const key = `${activeView}:${activeFilter}:${activeCategory}`;
+    if (key !== lastFilterKey) {
+      lastFilterKey = key;
+      if (taskListEl) queueMicrotask(() => animateCardList(taskListEl));
+    }
+  });
 
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
   let systemDark = $state(systemTheme.matches);
@@ -101,6 +113,7 @@
     root.dataset.accent = visual.accentColor || 'zinc';
     root.classList.toggle('dark', resolvedTheme === 'dark');
     applyAppearanceToDom(visual.appearance ?? initialAppearance);
+    void api.syncThemeIcons(resolvedTheme === 'dark');
   });
 
   async function refreshDiskSpace(dir?: string) {
@@ -133,6 +146,8 @@
     let unlistenClipboard: (() => void) | null = null;
     let unlistenHandoff: (() => void) | null = null;
     let unlistenExternalOpen: (() => void) | null = null;
+    let unlistenPrefs: (() => void) | null = null;
+    let unlistenCloseConfirm: (() => void) | null = null;
 
     (async () => {
       try {
@@ -154,13 +169,32 @@
           active: powerState.shutdownCountdownActive,
           remainingSeconds: powerState.shutdownRemainingSeconds,
         };
-        if (pendingClip) clipboardPrompt = pendingClip;
-        if (handoffs.length > 0) pendingHandoffs = handoffs;
+        if (pendingClip) {
+          if (pendingClip.autoOpen ?? loadedPrefs.clipboardAutoOpen) {
+            modalInitialUrl = pendingClip.url;
+            showNewModal = true;
+          } else {
+            clipboardPrompt = pendingClip;
+          }
+        }
+        if (!isTauriRuntime() && handoffs.length > 0) pendingHandoffs = handoffs;
         if (pendingOpen) {
           modalInitialUrl = pendingOpen;
           showNewModal = true;
         }
         await Promise.all([refreshDiskSpace(loadedPrefs.defaultDownloadDir), refreshExtensionCount()]);
+        if (isTauriRuntime() && loadedPrefs.updater?.autoCheck) {
+          setTimeout(() => {
+            void api
+              .checkForUpdates()
+              .then((r) => {
+                if (r.hasUpdate && r.latestVersion) {
+                  notify(`发现新版本 v ${r.latestVersion}，可在「设置 → 版本更新」下载`);
+                }
+              })
+              .catch(() => {});
+          }, 3500);
+        }
       } catch (err) {
         notify(`初始化失败：${err}`, true);
       }
@@ -173,9 +207,16 @@
         if (payload.active) shutdownArmed = false;
       });
       unlistenClipboard = await api.listenClipboardDetected((payload) => {
-        clipboardPrompt = payload;
+        if (payload.autoOpen ?? prefs.clipboardAutoOpen) {
+          clipboardPrompt = null;
+          modalInitialUrl = payload.url;
+          showNewModal = true;
+        } else {
+          clipboardPrompt = payload;
+        }
       });
       unlistenHandoff = await api.listenExtensionHandoff((payload) => {
+        if (isTauriRuntime()) return;
         if (!pendingHandoffs.some((p) => p.handoffId === payload.handoffId)) {
           pendingHandoffs = [...pendingHandoffs, payload];
         }
@@ -183,6 +224,13 @@
       unlistenExternalOpen = await api.listenExternalOpen((target) => {
         modalInitialUrl = target;
         showNewModal = true;
+      });
+      unlistenPrefs = await api.listenPreferencesUpdated((next) => {
+        prefs = next;
+      });
+      unlistenCloseConfirm = await api.listenCloseConfirmRequested(() => {
+        rememberCloseChoice = false;
+        showCloseConfirm = true;
       });
     })();
 
@@ -210,6 +258,8 @@
       if (unlistenClipboard) unlistenClipboard();
       if (unlistenHandoff) unlistenHandoff();
       if (unlistenExternalOpen) unlistenExternalOpen();
+      if (unlistenPrefs) unlistenPrefs();
+      if (unlistenCloseConfirm) unlistenCloseConfirm();
     };
   });
 
@@ -411,8 +461,8 @@
       bind:searchInputEl
     />
 
-    <!-- Right Main Workspace + Optional Detail Drawer -->
-    <div class="flex-1 flex min-w-0 min-h-0 relative overflow-hidden">
+    <!-- Right Main Workspace (one seamless frosted glass surface — no horizontal color seam) -->
+    <div class="veloce-workspace flex-1 flex min-w-0 min-h-0 relative overflow-hidden">
       {#if activeView === 'extensions'}
         <ExtensionsView
           onNotify={notify}
@@ -420,10 +470,10 @@
         />
       {:else}
         <div class="flex-1 flex flex-col min-w-0 h-full">
-          <!-- Open Airy Workspace Header (traffic lights inline on the title row, action pills + live total speed below) -->
+          <!-- Open Airy Workspace Header (transparent to blend seamlessly into right workspace) -->
           <div
             data-tauri-drag-region
-            class="shrink-0 px-8 pt-8 pb-5 bg-[var(--bg-canvas)] space-y-4"
+            class="shrink-0 px-8 pt-8 pb-5 space-y-4"
           >
             <!-- Row 1: Bold Title + Subtitle on Left, 3-Color Window Controls Inline on Right -->
             <div data-tauri-drag-region class="flex items-start justify-between gap-4">
@@ -464,7 +514,7 @@
                   onclick={() => openNewTaskWithUrl(null)}
                 >
                   <Plus size={13.5} strokeWidth={2.2} />
-                  <span>添加 URL</span>
+                  <span>新增下载</span>
                 </Button>
                 <Button
                   variant="outline"
@@ -489,7 +539,7 @@
               <!-- Live Total Download Bandwidth Pill (click to quick-set global limit) -->
               <Popover.Root bind:open={speedPopoverOpen}>
                 <Popover.Trigger
-                  class="h-[34px] px-3.5 rounded-full bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition-all cursor-pointer inline-flex items-center gap-2 tabular-nums shrink-0"
+                  class="h-[34px] px-3.5 rounded-full bg-[var(--bg-pill)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition-all cursor-pointer inline-flex items-center justify-center gap-2 tabular-nums shrink-0 leading-none"
                   title="当前全部下载任务总占用网速（点击快速调整全局限速）"
                 >
                   <span
@@ -497,13 +547,13 @@
                       ? 'bg-[#22c55e] shadow-[0_0_6px_rgba(34,197,94,0.6)]'
                       : 'bg-[var(--text-muted)]/50'}"
                   ></span>
-                  <span class="text-[12px] text-[var(--text-secondary)]">总速度</span>
-                  <span class="inline-flex items-center gap-0.5 text-[13px] font-bold text-[var(--text-primary)]">
-                    <ArrowDown size={12} strokeWidth={2.4} class={snapshot.totalDownloadBps > 0 ? 'text-[#22c55e]' : 'text-[var(--text-muted)]'} />
-                    <SpeedNumber bps={snapshot.totalDownloadBps} mode="speed" />
+                  <span class="text-[12px] text-[var(--text-secondary)] leading-none">总速度</span>
+                  <span class="inline-flex items-center justify-center gap-1 text-[13px] font-bold text-[var(--text-primary)] leading-none">
+                    <ArrowDown size={12} strokeWidth={2.4} class="shrink-0 block {snapshot.totalDownloadBps > 0 ? 'text-[#22c55e]' : 'text-[var(--text-muted)]'}" />
+                    <SpeedNumber bps={snapshot.totalDownloadBps} mode="speed" class="leading-none" />
                   </span>
                   {#if snapshot.effectiveGlobalLimitBps > 0}
-                    <Badge variant="warning" size="xs" class="h-[18px] px-1.5 text-[10px]">
+                    <Badge variant="warning" size="xs" class="h-[18px] px-1.5 text-[10px] leading-none">
                       限 {formatSpeed(snapshot.effectiveGlobalLimitBps)}
                     </Badge>
                   {/if}
@@ -513,7 +563,7 @@
                   <Popover.Content
                     sideOffset={8}
                     align="end"
-                    class="bits-popover-content z-[70] w-52 p-2 rounded-2xl bg-[var(--bg-elevated)] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_18px_44px_-10px_rgba(15,23,42,0.2)] space-y-1 outline-none"
+                    class="bits-popover-content z-[70] w-52 p-2 rounded-[18px] bg-[var(--bg-elevated)] backdrop-blur-xl border border-[var(--border-strong)] shadow-[0_18px_44px_-10px_rgba(15,23,42,0.2)] space-y-1 outline-none"
                   >
                     <div class="px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-muted)]">全局下载限速</div>
                     <Separator class="my-1" />
@@ -539,21 +589,12 @@
           </div>
 
         <!-- Scrollable Task Stream with FLIP smooth reordering -->
-        <main class="flex-1 overflow-y-auto veloce-scroll px-8 pt-1 pb-6">
+        <main class="flex-1 overflow-y-auto veloce-scroll px-8 pt-1 pb-6 flex flex-col">
           {#if filteredTasks.length === 0}
             <div
               in:fade={{ duration: 160 }}
-              class="pt-16 pb-12 flex flex-col items-center justify-center text-center max-w-sm mx-auto"
+              class="flex-1 min-h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto pb-10"
             >
-              <div
-                class="w-12 h-12 rounded-2xl flex items-center justify-center bg-[var(--bg-pill)] text-[var(--text-primary)] mb-4"
-              >
-                {#if searchQuery || activeCategory !== 'all'}
-                  <Sparkles size={20} />
-                {:else}
-                  <ArrowDownToLine size={20} />
-                {/if}
-              </div>
               <h2 class="text-[14.5px] font-semibold text-[var(--text-primary)]">
                 {searchQuery || activeCategory !== 'all' ? '没有匹配的任务' : '暂无下载任务'}
               </h2>
@@ -562,20 +603,9 @@
                   ? '尝试清除搜索词或切换回「全部任务」视图。'
                   : '支持 HTTP 多线程、HLS/DASH 流媒体、BitTorrent 磁力与 JS 扩展解析，按 Ctrl+N 快速添加。'}
               </p>
-              {#if !searchQuery && activeCategory === 'all'}
-                <Button
-                  variant="primary"
-                  size="default"
-                  onclick={() => openNewTaskWithUrl(null)}
-                  class="mt-5"
-                >
-                  <Plus size={14} strokeWidth={2.2} />
-                  <span>添加下载任务</span>
-                </Button>
-              {/if}
             </div>
           {:else}
-            <div class="space-y-5 pb-4">
+            <div bind:this={taskListEl} class="space-y-5 pb-4">
               <!-- Pinned Failed Group -->
               {#if failedTasks.length > 0}
                 <section>
@@ -717,18 +747,21 @@
         </main>
       </div>
 
-      <!-- Right Slide-over Task Detail Drawer -->
-      {#if selectedTask}
-        <TaskDetailDrawer
-          task={selectedTask}
-          onClose={() => (selectedTaskId = null)}
-          onNotify={notify}
-          onDelete={handleDelete}
-        />
-      {/if}
       {/if}
     </div>
   </div>
+
+  <!-- Floating Top-Layer Task Detail Card (does NOT squeeze main UI or cover top-right window controls) -->
+  {#if selectedTask}
+    {#key selectedTask.id}
+      <TaskDetailDrawer
+        task={selectedTask}
+        onClose={() => (selectedTaskId = null)}
+        onNotify={notify}
+        onDelete={handleDelete}
+      />
+    {/key}
+  {/if}
 
   <!-- Modals -->
   {#if showNewModal}
@@ -738,6 +771,11 @@
       onClose={() => {
         showNewModal = false;
         modalInitialUrl = null;
+      }}
+      onOpenSettings={() => {
+        showNewModal = false;
+        modalInitialUrl = null;
+        openSettingsTab('general');
       }}
       onCreated={(count) => notify(count > 1 ? `已添加 ${count} 个下载任务` : '已创建下载任务')}
     />
@@ -787,7 +825,7 @@
     <div
       in:fly={{ x: 360, duration: 320, easing: cubicOut }}
       out:fly={{ x: 360, duration: 200 }}
-      class="fixed bottom-5 right-5 z-[55] w-[320px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-modal)] p-3.5 space-y-2.5"
+      class="fixed bottom-5 right-5 z-[55] w-[320px] rounded-[18px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] backdrop-blur-xl shadow-[var(--shadow-modal)] p-4 space-y-2.5"
     >
       <div class="flex items-start justify-between gap-2">
         <div class="flex items-center gap-2 text-[12px] font-medium text-[var(--text-primary)]">
@@ -826,31 +864,101 @@
     </div>
   {/if}
 
-  <!-- Browser Extension Handoff Confirmation Modal -->
-  {#if pendingHandoffs.length > 0}
+  <!-- Browser Extension Handoff Confirmation Modal (browser preview only; Tauri uses standalone handoff-dialog window) -->
+  {#if !isTauriRuntime() && pendingHandoffs.length > 0}
     <HandoffModal
       handoff={pendingHandoffs[0]}
+      {prefs}
       onResolved={(id, action) => {
         pendingHandoffs = pendingHandoffs.filter((p) => p.handoffId !== id);
         notify(
           action === 'accept'
             ? '已接管浏览器下载并开始高速传输'
-            : '已归还浏览器下载，该站点 5 分钟内不再接管'
+            : action === 'cancel'
+              ? '已取消本次下载请求'
+              : prefs.api.extensionCancelCooldown
+                ? '已改用浏览器下载，该站点 5 分钟内不再接管'
+                : '已改用浏览器下载'
         );
       }}
       onNotify={notify}
     />
   {/if}
 
+  <!-- Close Confirmation Dialog (shown when closeBehavior === 'ask') -->
+  {#if showCloseConfirm}
+    <Dialog
+      open={true}
+      onClose={() => (showCloseConfirm = false)}
+      maxWidth="max-w-[400px]"
+      class="rounded-[18px] overflow-hidden"
+    >
+      <div class="px-5 py-4 flex items-center justify-between border-b border-[var(--border-subtle)]">
+        <h2 class="text-[15px] font-bold text-[var(--text-primary)]">关闭主窗口</h2>
+        <CloseDotButton onclick={() => (showCloseConfirm = false)} ariaLabel="取消关闭" title="取消关闭" />
+      </div>
+      <div class="px-5 py-4 space-y-4">
+        <p class="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+          请选择关闭窗口后的操作，最小化到托盘后可继续后台下载。
+        </p>
+        <div class="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-primary)]">
+          <Checkbox bind:checked={rememberCloseChoice} ariaLabel="记住我的选择" />
+          <button
+            type="button"
+            onclick={() => (rememberCloseChoice = !rememberCloseChoice)}
+            class="cursor-pointer select-none"
+          >
+            记住我的选择
+          </button>
+        </div>
+      </div>
+      <div class="px-5 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/50 flex items-center justify-end gap-2.5">
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={async () => {
+            showCloseConfirm = false;
+            await api.confirmWindowClose('minimize_to_tray', rememberCloseChoice);
+          }}
+        >
+          最小化到托盘
+        </Button>
+        <Button
+          variant="destructive"
+          size="sm"
+          onclick={async () => {
+            showCloseConfirm = false;
+            await api.confirmWindowClose('exit', rememberCloseChoice);
+          }}
+        >
+          结束软件
+        </Button>
+      </div>
+    </Dialog>
+  {/if}
+
   <!-- Sonner Stacked Floating Toasts (Top-Right below window dots so it never covers bottom buttons) -->
   <Toaster
     position="top-right"
-    offset={{ top: showSettings ? 12 : 66, right: 22 }}
+    offset={{ top: showSettings ? 36 : 84, right: 24 }}
     duration={3200}
     visibleToasts={3}
     gap={10}
     closeButton
     closeButtonAriaLabel="关闭通知"
     theme={resolvedTheme}
-  />
+  >
+    {#snippet successIcon()}
+      <Check size={14} strokeWidth={2.6} />
+    {/snippet}
+    {#snippet errorIcon()}
+      <AlertCircle size={15} strokeWidth={2.2} />
+    {/snippet}
+    {#snippet warningIcon()}
+      <AlertTriangle size={15} strokeWidth={2.2} />
+    {/snippet}
+    {#snippet infoIcon()}
+      <Info size={15} strokeWidth={2.2} />
+    {/snippet}
+  </Toaster>
 </BitsTooltip.Provider>

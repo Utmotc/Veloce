@@ -31,7 +31,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 const PORT_SCAN_SPAN: u16 = 10;
-const HANDOFF_CONFIRM_TIMEOUT: Duration = Duration::from_secs(90);
+const HANDOFF_CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_COOLDOWN_SECONDS: u64 = 300;
 
 pub type HandoffNotifier = Arc<dyn Fn(PendingHandoffPayload) + Send + Sync>;
@@ -151,6 +151,7 @@ pub async fn start_local_server_with_open(
 
     let app = Router::new()
         .route("/api/v1/health", get(health_handler))
+        .route("/api/v1/extension/pair", get(extension_pair_handler).post(extension_pair_handler))
         .merge(protected)
         .layer(middleware::from_fn(cors_layer))
         .with_state(state);
@@ -224,7 +225,12 @@ fn attach_cors_headers(headers: &mut HeaderMap, origin: Option<&str>) {
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("Content-Type, Authorization, X-Veloce-Token"),
+        HeaderValue::from_static("Content-Type, Authorization, X-Veloce-Token, X-Veloce-Extension"),
+    );
+    // Required by Chromium Private Network Access (PNA) for extension fetches to 127.0.0.1
+    headers.insert(
+        header::HeaderName::from_static("access-control-allow-private-network"),
+        HeaderValue::from_static("true"),
     );
 }
 
@@ -287,10 +293,81 @@ async fn auth_and_origin_guard(
             .into_response();
     }
 
+    let is_ext_header = req
+        .headers()
+        .get("x-veloce-extension")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1");
+    let is_ext_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|lower| {
+            lower.starts_with("chrome-extension://")
+                || lower.starts_with("edge-extension://")
+                || lower.starts_with("moz-extension://")
+        });
+    if is_ext_header || is_ext_origin {
+        state.engine.mark_extension_seen();
+    }
+
     next.run(req).await
 }
 
-async fn health_handler(State(state): State<ApiState>) -> Json<Value> {
+async fn extension_pair_handler(State(state): State<ApiState>, headers: HeaderMap) -> Response {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_ext_origin = origin.starts_with("chrome-extension://")
+        || origin.starts_with("edge-extension://")
+        || origin.starts_with("moz-extension://");
+    let has_ext_header = headers
+        .get("x-veloce-extension")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1");
+    // Some Chromium MV3 builds omit Origin on loopback GET requests covered by host_permissions;
+    // allow those when the non-simple X-Veloce-Extension header is present and no web Origin is sent.
+    let allowed_no_origin = origin.is_empty() && has_ext_header;
+    if !is_ext_origin && !allowed_no_origin {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Extension origin required for automatic pairing" })),
+        )
+            .into_response();
+    }
+    state.engine.mark_extension_seen();
+    let prefs = state.engine.preferences();
+    Json(json!({
+        "ok": true,
+        "name": "Veloce",
+        "port": state.bound_port,
+        "token": prefs.api.token,
+        "confirmDownloads": prefs.api.extension_confirm_downloads,
+        "interceptedBrowsers": prefs.intercepted_browsers,
+    }))
+    .into_response()
+}
+
+async fn health_handler(State(state): State<ApiState>, headers: HeaderMap) -> Json<Value> {
+    let is_ext_header = headers
+        .get("x-veloce-extension")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1");
+    let is_ext_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|lower| {
+            lower.starts_with("chrome-extension://")
+                || lower.starts_with("edge-extension://")
+                || lower.starts_with("moz-extension://")
+        });
+    if is_ext_header || is_ext_origin {
+        state.engine.mark_extension_seen();
+    }
     Json(json!({
         "ok": true,
         "name": "Veloce",
@@ -502,14 +579,53 @@ async fn events_sse_handler(
     Sse::new(combined).keep_alive(KeepAlive::default())
 }
 
+fn detect_browser_id(user_agent: Option<&str>) -> Option<&'static str> {
+    let ua = user_agent?.to_ascii_lowercase();
+    if ua.contains("edg/") || ua.contains("edga/") || ua.contains("edgios/") {
+        Some("edge")
+    } else if ua.contains("opr/") || ua.contains("opera/") {
+        Some("opera")
+    } else if ua.contains("vivaldi") {
+        Some("vivaldi")
+    } else if ua.contains("brave") {
+        Some("brave")
+    } else if ua.contains("arc/") {
+        Some("arc")
+    } else if ua.contains("firefox/") {
+        Some("firefox")
+    } else if ua.contains("chrome/") || ua.contains("chromium/") {
+        Some("chrome")
+    } else {
+        None
+    }
+}
+
 async fn extension_handoff_handler(
     State(state): State<ApiState>,
     Json(req): Json<ExtensionHandoffRequest>,
 ) -> Response {
+    state.engine.mark_extension_seen();
     let prefs = state.engine.preferences();
-    let need_confirm =
-        (prefs.api.extension_confirm_downloads || req.force_confirm.unwrap_or(false))
-            && state.handoff_notifier.is_some();
+    if req.force_confirm != Some(true) && !prefs.intercepted_browsers.is_empty() {
+        if let Some(browser) = detect_browser_id(req.user_agent.as_deref()) {
+            let allowed = prefs
+                .intercepted_browsers
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(browser));
+            if !allowed {
+                return (
+                    StatusCode::OK,
+                    Json(ExtensionHandoffResponse {
+                        action: "returned_to_browser".to_string(),
+                        task_id: None,
+                        cooldown_seconds: Some(0),
+                    }),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let need_confirm = req.force_confirm.unwrap_or(true) && state.handoff_notifier.is_some();
 
     let mut headers = HashMap::new();
     if let Some(ref cookie) = req.cookie.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -592,6 +708,12 @@ async fn extension_handoff_handler(
         g.remove(&handoff_id);
     }
 
+    let cooldown_secs = if prefs.api.extension_cancel_cooldown {
+        DEFAULT_COOLDOWN_SECONDS
+    } else {
+        0
+    };
+
     match decision {
         Ok(Ok(res)) if res.action == "accept" => {
             let create_req = CreateTaskRequest {
@@ -622,12 +744,30 @@ async fn extension_handoff_handler(
                 Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
             }
         }
-        _ => (
+        Ok(Ok(res)) if res.action == "return_to_browser" => (
             StatusCode::OK,
             Json(ExtensionHandoffResponse {
                 action: "returned_to_browser".to_string(),
                 task_id: None,
-                cooldown_seconds: Some(DEFAULT_COOLDOWN_SECONDS),
+                cooldown_seconds: Some(cooldown_secs),
+            }),
+        )
+            .into_response(),
+        Ok(Ok(res)) if res.action == "cancel" => (
+            StatusCode::OK,
+            Json(ExtensionHandoffResponse {
+                action: "cancelled".to_string(),
+                task_id: None,
+                cooldown_seconds: Some(cooldown_secs),
+            }),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::OK,
+            Json(ExtensionHandoffResponse {
+                action: "cancelled".to_string(),
+                task_id: None,
+                cooldown_seconds: Some(0),
             }),
         )
             .into_response(),

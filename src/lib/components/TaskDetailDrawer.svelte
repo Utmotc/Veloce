@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { api } from '../api';
   import {
     calcProgress,
@@ -9,10 +10,9 @@
     statusLabel,
   } from '../format';
   import type { HashAlgorithm, HashVerifyResult, TaskView } from '../types';
-  import { springSlideRight } from '../motion';
-  import { Button, Badge, Input, Select, Progress, Separator } from './ui';
+  import { animateDrawerIn, animateDrawerOut } from '../motion';
+  import { Button, Badge, Input, Select, Progress, Separator, CloseDotButton } from './ui';
   import {
-    X,
     FolderOpen,
     ExternalLink,
     ShieldCheck,
@@ -125,8 +125,27 @@
     }
   }
 
+  let drawerEl = $state<HTMLElement | null>(null);
+  let closing = $state(false);
+
+  onMount(() => {
+    if (drawerEl) animateDrawerIn(drawerEl);
+  });
+
+  async function requestClose() {
+    if (closing) return;
+    closing = true;
+    if (drawerEl) {
+      await animateDrawerOut(drawerEl);
+    }
+    onClose();
+  }
+
   async function copyText(text: string, label: string) {
     try {
+      if (label.includes('链接') || text.startsWith('http://') || text.startsWith('https://') || text.startsWith('magnet:?')) {
+        await api.ignoreClipboardUrl(text);
+      }
       await navigator.clipboard.writeText(text);
       onNotify(`已复制${label}`);
     } catch {
@@ -135,21 +154,15 @@
   }
 </script>
 
+<!-- Floating overlay card anchored from top-[68px] so top-right window controls stay completely unobstructed -->
 <aside
-  use:springSlideRight
-  class="w-[360px] shrink-0 h-full flex flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-drawer)] z-20"
+  bind:this={drawerEl}
+  class="veloce-drawer-card fixed top-[68px] right-4 bottom-4 z-[45] w-[392px] max-w-[calc(100vw-2rem)] rounded-[18px] flex flex-col border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-drawer)] overflow-hidden"
 >
   <!-- Drawer Header -->
-  <div class="h-12 px-4 flex items-center justify-between border-b border-[var(--border-subtle)]">
-    <span class="text-[12.5px] font-semibold text-[var(--text-primary)]">任务详情</span>
-    <Button
-      variant="ghost"
-      size="icon-xs"
-      onclick={onClose}
-      ariaLabel="关闭详情"
-    >
-      <X size={14} />
-    </Button>
+  <div class="h-12 px-5 flex items-center justify-between border-b border-[var(--border-subtle)] shrink-0">
+    <span class="text-[13px] font-semibold text-[var(--text-primary)]">任务详情</span>
+    <CloseDotButton onclick={requestClose} ariaLabel="关闭详情" title="关闭详情" />
   </div>
 
   <!-- Body -->
@@ -551,7 +564,7 @@
       <Trash2 size={13} />
       <span>仅删记录</span>
     </Button>
-    {#if task.status === 'completed' && task.protocol !== 'bt'}
+    {#if task.protocol !== 'bt'}
     <Button
       variant="destructive-outline"
       size="sm"

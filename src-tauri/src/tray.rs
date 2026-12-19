@@ -1,8 +1,5 @@
-use crate::lifecycle::{show_or_recreate_main_window, AppLifecycleState};
-use crate::power;
-use crate::AppState;
+use crate::lifecycle::show_or_recreate_main_window;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
 use tracing::{error, warn};
@@ -10,87 +7,134 @@ use veloce_core::GlobalSnapshot;
 
 pub const TRAY_ID: &str = "veloce-main-tray";
 
-pub fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "显示 Veloce", true, None::<&str>)?;
-    let orb_item = MenuItem::with_id(app, "toggle_orb", "切换悬浮进度球", true, None::<&str>)?;
-    let pause_all_item = MenuItem::with_id(app, "pause_all", "全部暂停", true, None::<&str>)?;
-    let resume_all_item = MenuItem::with_id(app, "resume_all", "全部继续", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 Veloce", true, None::<&str>)?;
+#[cfg(target_os = "windows")]
+fn system_prefers_dark() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
 
-    let menu = Menu::with_items(
-        app,
-        &[
-            &show_item,
-            &orb_item,
-            &pause_all_item,
-            &resume_all_item,
-            &sep,
-            &quit_item,
-        ],
-    )?;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") {
+        if let Ok(val) = key.get_value::<u32, _>("AppsUseLightTheme") {
+            return val == 0;
+        }
+    }
+    false
+}
 
-    let icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+#[cfg(not(target_os = "windows"))]
+fn system_prefers_dark() -> bool {
+    false
+}
+
+pub fn resolve_is_dark(theme: &str) -> bool {
+    match theme {
+        "dark" => true,
+        "light" => false,
+        _ => system_prefers_dark(),
+    }
+}
+
+fn tray_icon_for_dark(is_dark: bool) -> tauri::Result<Image<'static>> {
+    if is_dark {
+        Image::from_bytes(include_bytes!("../icons/tray-dark.png"))
+    } else {
+        Image::from_bytes(include_bytes!("../icons/tray-light.png"))
+    }
+}
+
+fn app_icon_for_dark(is_dark: bool) -> tauri::Result<Image<'static>> {
+    if is_dark {
+        Image::from_bytes(include_bytes!("../icons/app-dark.png"))
+    } else {
+        Image::from_bytes(include_bytes!("../icons/app-light.png"))
+    }
+}
+
+/// Sync BOTH the system tray icon AND window/taskbar icons on the Win32 UI thread.
+pub fn sync_theme_icons(app: &tauri::AppHandle, is_dark: bool) {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = app_c.tray_by_id(TRAY_ID) {
+            if let Ok(icon) = tray_icon_for_dark(is_dark) {
+                let _ = tray.set_icon(Some(icon));
+            }
+        }
+        if let Ok(app_icon) = app_icon_for_dark(is_dark) {
+            for label in ["main", "handoff-dialog"] {
+                if let Some(win) = app_c.get_webview_window(label) {
+                    let _ = win.set_icon(app_icon.clone());
+                }
+            }
+        }
+    });
+}
+
+pub fn sync_theme_icons_for_pref(app: &tauri::AppHandle, theme: &str) {
+    sync_theme_icons(app, resolve_is_dark(theme));
+}
+
+pub fn setup_tray(app: &tauri::AppHandle, initial_theme: &str) -> tauri::Result<()> {
+    let icon = tray_icon_for_dark(resolve_is_dark(initial_theme))?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip("Veloce · 后台就绪")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => {
-                if let Err(err) = show_or_recreate_main_window(app) {
-                    error!(error = %err, "Failed to restore main window from tray");
-                }
-            }
-            "toggle_orb" => {
-                let next = !crate::floating_orb::is_floating_orb_visible(app);
-                if let Err(err) = crate::floating_orb::toggle_floating_orb(app, next) {
-                    warn!(error = %err, "Failed to toggle floating orb from tray");
-                }
-            }
-            "pause_all" => {
-                if let Some(state) = app.try_state::<AppState>() {
-                    if let Err(err) = state.engine.pause_all() {
-                        warn!(error = %err, "Tray pause_all failed");
-                    }
-                }
-            }
-            "resume_all" => {
-                if let Some(state) = app.try_state::<AppState>() {
-                    if let Err(err) = state.engine.resume_all() {
-                        warn!(error = %err, "Tray resume_all failed");
-                    }
-                }
-            }
-            "quit" => {
-                if let Some(lifecycle) = app.try_state::<AppLifecycleState>() {
-                    lifecycle.set_exiting(true);
-                }
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.engine.shutdown();
-                }
-                power::set_keep_awake(false);
-                app.exit(0);
-            }
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
-                let app = tray.app_handle();
-                if let Err(err) = show_or_recreate_main_window(app) {
-                    error!(error = %err, "Failed to restore main window on tray click");
-                }
             }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                let app_c = tray.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = show_or_recreate_main_window(&app_c) {
+                        error!(error = %err, "Failed to restore main window on tray click");
+                    }
+                });
+            }
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                ..
+            } => {
+                let app_c = tray.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = crate::context_menu::show_context_menu(&app_c, "tray") {
+                        warn!(error = %err, "Failed to open tray glass context menu");
+                    }
+                });
+            }
+            _ => {}
         })
         .build(app)?;
 
+    if !is_tray_icon_registered(app) {
+        warn!("System tray icon built but not registered with Windows shell (e.g. Low Integrity / UIPI); close will fall back to exiting");
+    }
+
     Ok(())
+}
+
+/// Check whether the tray icon is actually registered with the OS shell.
+/// On Windows, `tray-icon` returns `Ok` even when `Shell_NotifyIconW(NIM_ADD)` fails under UIPI/Low Integrity.
+pub fn is_tray_icon_registered(app: &tauri::AppHandle) -> bool {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        matches!(tray.rect(), Ok(Some(_)))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = tray;
+        true
+    }
 }
 
 pub fn update_tray_tooltip(

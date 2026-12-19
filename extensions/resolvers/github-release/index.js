@@ -8,7 +8,24 @@ function parseRepo(url) {
 }
 
 globalThis.onResolve = function (ctx) {
-  const target = ctx.url || ctx.rawInput;
+  const target = String(ctx.url || ctx.rawInput || '').trim();
+  // Direct asset / archive / raw URLs do not need the GitHub REST API (avoids HTTP 403 rate limits).
+  if (/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(releases\/download|archive|raw)\//i.test(target)) {
+    const cleanPath = target.split(/[?#]/)[0];
+    const name = decodeURIComponent(cleanPath.split('/').pop() || 'download');
+    return {
+      title: name,
+      items: [{
+        name,
+        url: target,
+        size: null,
+        mimeType: null,
+        selectedByDefault: true
+      }],
+      note: 'GitHub 直链下载'
+    };
+  }
+
   const info = parseRepo(target);
   if (!info) {
     throw new Error('无法从链接中提取 GitHub 仓库路径: ' + target);
@@ -26,6 +43,9 @@ globalThis.onResolve = function (ctx) {
   const apiUrl = 'https://api.github.com/repos/' + info.owner + '/' + info.repo + '/releases/latest';
   const resp = veloce.http.fetch(apiUrl, { method: 'GET', headers });
   if (!resp.ok) {
+    if (resp.status === 403 || resp.status === 429) {
+      throw new Error('GitHub API 匿名请求已触发限流 (HTTP ' + resp.status + ')，可在凭据保险箱中添加 siteKey=github 的 Token');
+    }
     throw new Error('GitHub API 请求失败 (HTTP ' + resp.status + ')');
   }
 
