@@ -33,6 +33,7 @@ import type {
   SpeedSchedule,
   TaskView,
   UpdateCheckResult,
+  UpdateProgressEvent,
   VaultAccountSummary,
   VaultSecret,
 } from './types';
@@ -47,7 +48,7 @@ export function createDefaultPreferences(): Preferences {
     verifyChunkSha256: true,
     theme: 'light',
     accentColor: 'zinc',
-    userAgent: 'Veloce/0.9.1',
+    userAgent: 'Veloce/0.9.2',
     closeBehavior: 'ask',
     lightweightMode: true,
     showTraySpeed: true,
@@ -127,7 +128,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        version: '0.9.1',
+        version: '0.9.2',
         portableMode: true,
         dataDir: './data',
         dbPath: './data/veloce.db',
@@ -681,6 +682,15 @@ export const api = {
 
   async downloadVerifiedUpdate(check: UpdateCheckResult): Promise<string> {
     return invoke<string>('download_verified_update', { check });
+  },
+
+  async listenUpdateProgress(cb: (ev: UpdateProgressEvent) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<UpdateProgressEvent>('veloce://update-progress', (ev) => cb(ev.payload));
+  },
+
+  async installUpdateAndRestart(packagePath: string): Promise<void> {
+    await invoke('install_update_and_restart', { packagePath });
   },
 
   async takePendingExternalOpen(): Promise<string | null> {

@@ -1699,7 +1699,7 @@ mod tests {
 
         let beta_cfg = UpdaterConfig {
             channel: "beta".into(),
-            ..stable_cfg
+            ..stable_cfg.clone()
         };
         let beta_res = check_for_updates(&client, "0.1.2", &beta_cfg)
             .await
@@ -1707,7 +1707,54 @@ mod tests {
         assert!(beta_res.has_update);
         assert_eq!(beta_res.latest_version.as_deref(), Some("0.2.1-beta.1"));
 
+        // Portable mode selects `-portable.zip` instead of `-setup.exe`
+        let portable_res =
+            crate::updater::check_for_updates_for_mode(&client, "0.1.2", &stable_cfg, true)
+                .await
+                .expect("check portable");
+        assert!(portable_res.has_update);
+        assert_eq!(
+            portable_res.download_url.as_deref(),
+            Some(format!("{base}/dl/portable.zip").as_str())
+        );
+
         srv.abort();
+    }
+
+    #[test]
+    fn test_stage_portable_update_zip_extracts_and_validates() {
+        use crate::updater::stage_portable_update_zip;
+        use std::io::Write;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let valid_zip = tmp.path().join("valid.zip");
+        {
+            let f = std::fs::File::create(&valid_zip).expect("create zip");
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("Veloce.exe", opts).expect("start exe");
+            z.write_all(b"MZ-test").expect("write exe");
+            z.start_file("extensions/browser/manifest.json", opts)
+                .expect("start ext");
+            z.write_all(b"{}").expect("write ext");
+            z.finish().expect("finish");
+        }
+        let stage_dir = tmp.path().join("stage");
+        stage_portable_update_zip(&valid_zip, &stage_dir).expect("stage ok");
+        assert!(stage_dir.join("Veloce.exe").is_file());
+        assert!(stage_dir.join("extensions/browser/manifest.json").is_file());
+
+        // Archive missing Veloce.exe must be rejected
+        let bad_zip = tmp.path().join("bad.zip");
+        {
+            let f = std::fs::File::create(&bad_zip).expect("create bad zip");
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("readme.txt", opts).expect("start readme");
+            z.write_all(b"nope").expect("write readme");
+            z.finish().expect("finish");
+        }
+        assert!(stage_portable_update_zip(&bad_zip, &tmp.path().join("stage-bad")).is_err());
     }
 
     #[tokio::test]

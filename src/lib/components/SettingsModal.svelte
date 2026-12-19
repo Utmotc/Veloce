@@ -35,6 +35,7 @@
     ProtocolAssociationStatus,
     SpeedSchedule,
     UpdateCheckResult,
+    UpdateProgressEvent,
     VaultAccountSummary,
   } from '../types';
   import {
@@ -119,8 +120,10 @@
 
   // Updater state
   let downloadedUpdatePath = $state<string | null>(null);
+  let updateProgress = $state<UpdateProgressEvent | null>(null);
+  let applyingUpdate = $state(false);
   let showAdvancedUpdate = $state(false);
-  let expandedChangelogVersion = $state<string>(CHANGELOG_ENTRIES[0]?.version ?? '0.9.1');
+  let expandedChangelogVersion = $state<string>(CHANGELOG_ENTRIES[0]?.version ?? '0.9.2');
 
   // Set store URLs once approved on Edge Add-ons / Firefox AMO to enable one-click install buttons.
   const EDGE_STORE_URL = '';
@@ -318,9 +321,17 @@
     };
     refresh();
     const timer = setInterval(refresh, 2500);
+    let unlistenUpdate: (() => void) | null = null;
+    void api.listenUpdateProgress((ev) => {
+      if (active) updateProgress = ev;
+    }).then((fn) => {
+      if (active) unlistenUpdate = fn;
+      else fn();
+    });
     return () => {
       active = false;
       clearInterval(timer);
+      if (unlistenUpdate) unlistenUpdate();
     };
   });
 
@@ -873,17 +884,37 @@
     }
   }
 
-  async function handleDownloadUpdate() {
+  async function handleOneClickUpdate() {
     if (!updateResult) return;
     downloadingUpdate = true;
+    applyingUpdate = false;
+    updateProgress = { stage: 'downloading', downloadedBytes: 0, totalBytes: null, percent: 0 };
     try {
       const path = await api.downloadVerifiedUpdate(updateResult);
       downloadedUpdatePath = path;
-      onNotify(`更新包已下载并通过校验`);
+      downloadingUpdate = false;
+      applyingUpdate = true;
+      updateProgress = { stage: 'installing', downloadedBytes: 0, totalBytes: null, percent: 100 };
+      onNotify('校验通过，正在自动更新并重启 Veloce…');
+      await api.installUpdateAndRestart(path);
     } catch (err) {
-      onNotify(`下载更新失败：${err}`, true);
+      applyingUpdate = false;
+      onNotify(`自动更新失败：${err}`, true);
     } finally {
       downloadingUpdate = false;
+    }
+  }
+
+  async function handleApplyDownloadedUpdate() {
+    if (!downloadedUpdatePath) return;
+    applyingUpdate = true;
+    updateProgress = { stage: 'installing', downloadedBytes: 0, totalBytes: null, percent: 100 };
+    try {
+      onNotify('正在自动更新并重启 Veloce…');
+      await api.installUpdateAndRestart(downloadedUpdatePath);
+    } catch (err) {
+      applyingUpdate = false;
+      onNotify(`启动自动更新失败：${err}`, true);
     }
   }
 
@@ -939,7 +970,7 @@
       {/if}
     </nav>
     <div class="pt-3 px-3 text-[11px] text-[var(--text-secondary)]" title={appInfo?.dataDir}>
-      Veloce v {appInfo?.version ?? '0.9.1'} · {appInfo?.portableMode ? '便携版' : '安装版'}
+      Veloce v {appInfo?.version ?? '0.9.2'} · {appInfo?.portableMode ? '便携版' : '安装版'}
     </div>
   </aside>
   <div class="flex-1 flex flex-col min-w-0 h-full">
@@ -1710,7 +1741,7 @@
           <div class="flex items-start justify-between gap-4">
             <div class="space-y-1">
               <div class="flex items-center gap-2">
-                <span class="text-[16px] font-bold text-[var(--text-primary)]">Veloce v {appInfo?.version ?? '0.9.1'}</span>
+                <span class="text-[16px] font-bold text-[var(--text-primary)]">Veloce v {appInfo?.version ?? '0.9.2'}</span>
                 <Badge variant="secondary" size="xs">{draft.updater.channel === 'beta' ? '测试版通道' : '稳定版通道'}</Badge>
               </div>
               <div class="text-[12px] text-[var(--text-muted)]">
@@ -1718,10 +1749,10 @@
                   {#if updateResult.hasUpdate}
                     发现新版本 v {updateResult.latestVersion}
                   {:else}
-                    当前已是最新版本（已检查 {updateResult.latestVersion || appInfo?.version || '0.9.1'}）
+                    当前已是最新版本（已检查 {updateResult.latestVersion || appInfo?.version || '0.9.2'}）
                   {/if}
                 {:else}
-                  通过 GitHub Releases（Utmotc/Veloce）检查新版本，支持 SHA-256 校验与一键下载安装包
+                  通过 GitHub Releases（Utmotc/Veloce）检查更新，校验 SHA-256 后一键静默升级并重启，无需手动安装
                 {/if}
               </div>
             </div>
@@ -1738,7 +1769,31 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-2.5">
-            <Button variant="primary" size="sm" disabled={checkingUpdate} onclick={handleCheckUpdate}>
+            {#if updateResult?.hasUpdate && updateResult.downloadUrl}
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={downloadingUpdate || applyingUpdate}
+                onclick={handleOneClickUpdate}
+              >
+                {#if downloadingUpdate}
+                  <Loader2 size={13.5} class="animate-spin" />
+                  <span>{updateProgress?.stage === 'verifying' ? '正在校验…' : `下载更新 ${updateProgress?.percent ?? 0}%`}</span>
+                {:else if applyingUpdate}
+                  <Loader2 size={13.5} class="animate-spin" />
+                  <span>正在更新并重启…</span>
+                {:else}
+                  <Download size={13.5} />
+                  <span>立即更新并重启（v {updateResult.latestVersion}）</span>
+                {/if}
+              </Button>
+            {/if}
+            <Button
+              variant={updateResult?.hasUpdate && updateResult.downloadUrl ? 'outline' : 'primary'}
+              size="sm"
+              disabled={checkingUpdate || downloadingUpdate || applyingUpdate}
+              onclick={handleCheckUpdate}
+            >
               {#if checkingUpdate}
                 <Loader2 size={13.5} class="animate-spin" />
                 <span>检查中…</span>
@@ -1747,20 +1802,9 @@
                 <span>检查在线更新</span>
               {/if}
             </Button>
-            {#if updateResult?.hasUpdate && updateResult.downloadUrl}
-              <Button variant="outline" size="sm" disabled={downloadingUpdate} onclick={handleDownloadUpdate}>
-                {#if downloadingUpdate}
-                  <Loader2 size={13.5} class="animate-spin" />
-                  <span>下载验签中…</span>
-                {:else}
-                  <Download size={13.5} />
-                  <span>下载并校验 v {updateResult.latestVersion}</span>
-                {/if}
-              </Button>
-            {/if}
-            {#if downloadedUpdatePath}
-              <Button variant="primary" size="sm" onclick={() => api.openLocalPath(downloadedUpdatePath ?? '')}>
-                <span>运行安装程序</span>
+            {#if downloadedUpdatePath && !downloadingUpdate && !applyingUpdate}
+              <Button variant="outline" size="sm" onclick={handleApplyDownloadedUpdate}>
+                <span>立即应用更新</span>
               </Button>
               <Button variant="ghost" size="sm" onclick={() => revealZip(downloadedUpdatePath ?? '')}>
                 <span>定位文件</span>
@@ -1782,6 +1826,35 @@
               <span>查看 GitHub Releases</span>
             </Button>
           </div>
+
+          {#if (downloadingUpdate || applyingUpdate) && updateProgress}
+            <div class="rounded-[14px] p-3.5 bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] space-y-2">
+              <div class="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+                <span>
+                  {#if updateProgress.stage === 'verifying'}
+                    正在校验 SHA-256 完整性…
+                  {:else if updateProgress.stage === 'installing'}
+                    校验通过，正在自动更新并重启 Veloce…
+                  {:else}
+                    正在下载更新包…
+                  {/if}
+                </span>
+                <span class="tabular-nums font-medium text-[var(--text-primary)]">
+                  {#if updateProgress.stage === 'downloading'}
+                    {updateProgress.percent}%{updateProgress.totalBytes ? ` · ${formatBytes(updateProgress.downloadedBytes)} / ${formatBytes(updateProgress.totalBytes)}` : ''}
+                  {:else}
+                    100%
+                  {/if}
+                </span>
+              </div>
+              <div class="h-2 rounded-full bg-[var(--bg-pill)] overflow-hidden">
+                <div
+                  class="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
+                  style="width: {Math.max(4, Math.min(100, updateProgress.percent))}%;"
+                ></div>
+              </div>
+            </div>
+          {/if}
 
           <div class="rows border-t border-[var(--border-subtle)] pt-1">
             <div>
@@ -1814,7 +1887,7 @@
                 >
                   <div class="flex items-center gap-2.5">
                     <span class="text-[13.5px] font-bold text-[var(--text-primary)]">v {entry.version}</span>
-                    <Badge variant={entry.version === (appInfo?.version ?? '0.9.1') ? 'soft' : 'secondary'} size="xs">
+                    <Badge variant={entry.version === (appInfo?.version ?? '0.9.2') ? 'soft' : 'secondary'} size="xs">
                       {entry.tag}
                     </Badge>
                     <span class="text-[11.5px] text-[var(--text-muted)] tabular-nums">{entry.date}</span>
@@ -1862,7 +1935,7 @@
             <div class="min-w-0 space-y-1">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-[18px] font-bold text-[var(--text-primary)]">Veloce</span>
-                <Badge variant="soft" size="xs">v {appInfo?.version ?? '0.9.1'}</Badge>
+                <Badge variant="soft" size="xs">v {appInfo?.version ?? '0.9.2'}</Badge>
                 <Badge variant="success" size="xs">MIT 开源</Badge>
               </div>
               <div class="text-[12.5px] text-[var(--text-secondary)]">

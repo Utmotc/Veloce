@@ -535,6 +535,13 @@ export interface UpdateCheckResult {
   minisig?: string | null;
 }
 
+export interface UpdateProgressEvent {
+  stage: 'downloading' | 'verifying' | 'installing' | string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+}
+
 export interface ProtocolAssociationStatus {
   supported: boolean;
   magnetRegistered: boolean;

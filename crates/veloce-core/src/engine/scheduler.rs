@@ -28,9 +28,11 @@ use crate::types::{
     HashAlgorithm, HashVerifyResult, InstalledExtension, MirrorBenchmarkResult, Preferences,
     ProbeResult, ResolvedItem, ResolvedResource, SaveVaultAccountRequest, SegmentProgressView,
     SpeedSchedule, TaskProtocol, TaskRecord, TaskStatus, TaskView, UpdateCheckResult,
-    VaultAccountSummary, VaultSecret,
+    UpdateProgressEvent, VaultAccountSummary, VaultSecret,
 };
-use crate::updater::{check_for_updates as run_update_check, download_and_verify_update};
+use crate::updater::{
+    check_for_updates_for_mode, download_and_verify_update_with_progress,
+};
 use crate::vault::CredentialVault;
 use crate::verify::{atomic_exclusive_rename, compute_file_hash};
 use std::collections::{HashMap, VecDeque};
@@ -491,23 +493,41 @@ impl VeloceEngine {
     pub async fn check_for_updates(&self) -> VeloceResult<UpdateCheckResult> {
         let prefs = self.preferences();
         let client = self.current_download_client();
-        run_update_check(&client, env!("CARGO_PKG_VERSION"), &prefs.updater).await
+        check_for_updates_for_mode(
+            &client,
+            env!("CARGO_PKG_VERSION"),
+            &prefs.updater,
+            self.paths.portable_mode,
+        )
+        .await
     }
 
     pub async fn download_verified_update(
         &self,
         check: &UpdateCheckResult,
     ) -> VeloceResult<String> {
+        self.download_verified_update_with_progress(check, |_| {}).await
+    }
+
+    pub async fn download_verified_update_with_progress<F>(
+        &self,
+        check: &UpdateCheckResult,
+        on_progress: F,
+    ) -> VeloceResult<String>
+    where
+        F: FnMut(UpdateProgressEvent),
+    {
         let prefs = self.preferences();
         let client = self.current_download_client();
         let benches = self.get_mirror_benchmarks();
-        download_and_verify_update(
+        download_and_verify_update_with_progress(
             &client,
             &self.paths.data_dir,
             check,
             &prefs.updater,
             &prefs.github_mirror,
             &benches,
+            on_progress,
         )
         .await
     }

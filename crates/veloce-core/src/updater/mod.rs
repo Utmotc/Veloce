@@ -1,7 +1,8 @@
 use crate::error::{VeloceError, VeloceResult};
 use crate::network::mirror::candidate_urls_for_download;
 use crate::types::{
-    GithubMirrorConfig, MirrorBenchmarkResult, UpdateCheckResult, UpdateManifest, UpdaterConfig,
+    GithubMirrorConfig, MirrorBenchmarkResult, UpdateCheckResult, UpdateManifest,
+    UpdateProgressEvent, UpdaterConfig,
 };
 use futures_util::StreamExt;
 use minisign_verify::{PublicKey, Signature};
@@ -9,7 +10,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/Utmotc/Veloce/releases";
@@ -132,6 +133,16 @@ pub async fn check_for_updates(
     current_version: &str,
     cfg: &UpdaterConfig,
 ) -> VeloceResult<UpdateCheckResult> {
+    check_for_updates_for_mode(client, current_version, cfg, false).await
+}
+
+/// Check for updates choosing the best asset for installed (`-setup.exe`) or portable (`-portable.zip`) mode.
+pub async fn check_for_updates_for_mode(
+    client: &reqwest::Client,
+    current_version: &str,
+    cfg: &UpdaterConfig,
+    prefer_portable: bool,
+) -> VeloceResult<UpdateCheckResult> {
     let channel = if cfg.channel.eq_ignore_ascii_case("beta") {
         "beta".to_string()
     } else {
@@ -208,30 +219,55 @@ pub async fn check_for_updates(
         });
     };
 
-    let picked_asset = rel
-        .assets
-        .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-        .or_else(|| {
-            rel.assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        })
-        .or_else(|| {
-            rel.assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
-        })
-        .or_else(|| {
-            rel.assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
-        })
-        .or_else(|| {
-            rel.assets
-                .iter()
-                .find(|a| !a.name.eq_ignore_ascii_case("sha256sums.txt"))
-        });
+    let picked_asset = if prefer_portable {
+        rel.assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+            })
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+            })
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+            })
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| !a.name.eq_ignore_ascii_case("sha256sums.txt"))
+            })
+    } else {
+        rel.assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+            })
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with("-portable.zip"))
+            })
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
+            })
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| !a.name.eq_ignore_ascii_case("sha256sums.txt"))
+            })
+    };
 
     let mut sha256 = None;
     if let Some(asset) = picked_asset {
@@ -283,6 +319,31 @@ pub async fn download_and_verify_update(
     mirror_cfg: &GithubMirrorConfig,
     mirror_benches: &[MirrorBenchmarkResult],
 ) -> VeloceResult<String> {
+    download_and_verify_update_with_progress(
+        client,
+        data_dir,
+        check,
+        cfg,
+        mirror_cfg,
+        mirror_benches,
+        |_| {},
+    )
+    .await
+}
+
+/// Download an update package with live progress callbacks, then verify SHA-256 and optional Minisign signature.
+pub async fn download_and_verify_update_with_progress<F>(
+    client: &reqwest::Client,
+    data_dir: &Path,
+    check: &UpdateCheckResult,
+    cfg: &UpdaterConfig,
+    mirror_cfg: &GithubMirrorConfig,
+    mirror_benches: &[MirrorBenchmarkResult],
+    mut on_progress: F,
+) -> VeloceResult<String>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     let dl_url = check
         .download_url
         .as_deref()
@@ -292,7 +353,7 @@ pub async fn download_and_verify_update(
     let updates_dir = data_dir.join("updates");
     std::fs::create_dir_all(&updates_dir)?;
     let ver = check.latest_version.as_deref().unwrap_or("latest");
-    let ext = if dl_url.to_ascii_lowercase().ends_with(".zip") {
+    let ext = if dl_url.to_ascii_lowercase().split('?').next().unwrap_or("").ends_with(".zip") {
         "zip"
     } else {
         "exe"
@@ -307,7 +368,7 @@ pub async fn download_and_verify_update(
     for url in candidates {
         let resp = match client
             .get(&url)
-            .header("User-Agent", "Veloce-Updater/0.1")
+            .header("User-Agent", "Veloce-Updater/0.9")
             .send()
             .await
         {
@@ -322,6 +383,18 @@ pub async fn download_and_verify_update(
             }
         };
 
+        let total_bytes = resp.content_length();
+        let mut downloaded_bytes: u64 = 0;
+        let mut last_emit = Instant::now();
+        let mut last_emit_bytes: u64 = 0;
+
+        on_progress(UpdateProgressEvent {
+            stage: "downloading".to_string(),
+            downloaded_bytes: 0,
+            total_bytes,
+            percent: 0,
+        });
+
         let mut file = std::fs::File::create(&tmp_path)?;
         let mut stream = resp.bytes_stream();
         let mut err_opt = None;
@@ -331,6 +404,23 @@ pub async fn download_and_verify_update(
                     if let Err(e) = file.write_all(&b) {
                         err_opt = Some(e.to_string());
                         break;
+                    }
+                    downloaded_bytes = downloaded_bytes.saturating_add(b.len() as u64);
+                    if last_emit.elapsed() >= Duration::from_millis(120)
+                        || downloaded_bytes.saturating_sub(last_emit_bytes) >= 131_072
+                    {
+                        let percent = total_bytes
+                            .filter(|&t| t > 0)
+                            .map(|t| ((downloaded_bytes.saturating_mul(100)) / t).min(99) as u8)
+                            .unwrap_or(0);
+                        on_progress(UpdateProgressEvent {
+                            stage: "downloading".to_string(),
+                            downloaded_bytes,
+                            total_bytes,
+                            percent,
+                        });
+                        last_emit = Instant::now();
+                        last_emit_bytes = downloaded_bytes;
                     }
                 }
                 Err(e) => {
@@ -347,6 +437,12 @@ pub async fn download_and_verify_update(
             let _ = std::fs::remove_file(&tmp_path);
             continue;
         }
+        on_progress(UpdateProgressEvent {
+            stage: "verifying".to_string(),
+            downloaded_bytes,
+            total_bytes: Some(total_bytes.unwrap_or(downloaded_bytes)),
+            percent: 100,
+        });
         bytes_downloaded = true;
         break;
     }
@@ -388,4 +484,46 @@ pub async fn download_and_verify_update(
     }
     std::fs::rename(&tmp_path, &out_path)?;
     Ok(out_path.to_string_lossy().to_string())
+}
+
+/// Safely extract a portable update ZIP into `stage_dir` using `enclosed_name()` (zip-slip guard)
+/// and confirm `Veloce.exe` is present.
+pub fn stage_portable_update_zip(zip_path: &Path, stage_dir: &Path) -> VeloceResult<()> {
+    if stage_dir.exists() {
+        std::fs::remove_dir_all(stage_dir)?;
+    }
+    std::fs::create_dir_all(stage_dir)?;
+
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| VeloceError::Internal(format!("无法读取便携更新压缩包: {e}")))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| VeloceError::Internal(format!("读取更新压缩包条目失败: {e}")))?;
+        let Some(rel_path) = entry.enclosed_name() else {
+            return Err(VeloceError::IntegrityFailed(
+                "更新压缩包包含非法路径，已中止解压".into(),
+            ));
+        };
+        let out_path = stage_dir.join(rel_path);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut dst = std::fs::File::create(&out_path)?;
+            std::io::copy(&mut entry, &mut dst)?;
+            dst.flush()?;
+        }
+    }
+
+    if !stage_dir.join("Veloce.exe").is_file() {
+        return Err(VeloceError::IntegrityFailed(
+            "便携更新包中缺少 Veloce.exe，已中止覆盖更新".into(),
+        ));
+    }
+    Ok(())
 }

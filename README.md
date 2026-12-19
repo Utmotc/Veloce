@@ -41,8 +41,8 @@
   可自定义多个快捷下载目录标签，在新建面板一键切换，并与按扩展名自动分类规则无缝协同；未完成任务删除移入回收站时仅清理临时分片，绝不误删同名已有文件。
 - **🎨 精致毛玻璃 UI 与后台静默驻留**
   整窗浅色 / 深色 / 跟随系统毛玻璃材质，18px 统一圆角，可拖动自适应宽度的侧边栏（图标悬停动效由 Anime.js 驱动），支持**开机自动启动并静默到托盘**；托盘图标与任务栏图标随深浅主题实时同步。
-- **🔄 真实在线版本更新**
-  内置 GitHub Releases 在线检查更新，自动拉取远端更新说明并配合 `SHA256SUMS.txt` 进行安装包完整性校验（同时支持自定义清单与 Minisign 公钥验签）。
+- **🔄 一键静默自动更新**
+  内置 GitHub Releases 在线检查更新，自动按安装版 / 便携版匹配对应资产、实时显示下载进度并校验 `SHA256SUMS.txt`，校验通过后直接静默覆盖并自动重启（无需手动运行安装向导）。
 - **🔐 凭据保险箱 & 自动化生态**
   支持 AES-256-GCM 加密凭据保险箱与无痕隔离登录窗口捕获 Cookie；内置本地 REST API、MCP 服务（HTTP / stdio）、Webhook HMAC 回调与下载完成脚本钩子。
 
@@ -68,14 +68,14 @@
 
 前往 [GitHub Releases](https://github.com/Utmotc/Veloce/releases/latest) 获取最新 Windows x64 构建：
 
-- **安装版（推荐）**：`Veloce_0.9.1_x64-setup.exe`
-- **便携版**：`Veloce-0.9.1-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
-- **浏览器扩展商店包**：`veloce-connect-edge-v0.9.1.zip`（Edge Add-ons） / `veloce-connect-firefox-v0.9.1.zip`（Firefox AMO）
+- **安装版（推荐）**：`Veloce_0.9.2_x64-setup.exe`
+- **便携版**：`Veloce-0.9.2-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
+- **浏览器扩展商店包**：`veloce-connect-edge-v0.9.1.zip`（Edge Add-ons） / `veloce-connect-firefox-v0.9.1.zip`（Firefox AMO，位于 [v0.9.1 Release](https://github.com/Utmotc/Veloce/releases/tag/v0.9.1)，扩展无改动时不重复打包）
 - **校验文件**：`SHA256SUMS.txt`
 
 > 💡 **校验文件完整性（PowerShell）**：
 > ```powershell
-> Get-FileHash .\Veloce_0.9.1_x64-setup.exe -Algorithm SHA256
+> Get-FileHash .\Veloce_0.9.2_x64-setup.exe -Algorithm SHA256
 > ```
 
 ---
@@ -122,11 +122,10 @@ npm run build
 cargo test --workspace
 cargo clippy --workspace --all-targets
 
-# 5. 构建 Release CLI、NSIS 安装包、便携版与浏览器扩展商店包
+# 5. 构建 Release CLI、NSIS 安装包与便携版（仅在扩展有改动时执行 package-extensions.ps1）
 cargo build --release --bin veloce-cli
 npm run tauri:build
-powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.9.1
-powershell -ExecutionPolicy Bypass -File scripts/package-extensions.ps1 -Version 0.9.1
+powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.9.2
 python scripts/verify-release.py
 ```
 

@@ -7,9 +7,19 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
-    version: '0.9.1',
+    version: '0.9.2',
     date: '2026-12-19',
     tag: '当前版本',
+    highlights: [
+      '升级在线更新为「一键下载校验并静默覆盖重启」：安装版通过 NSIS `/S /UPDATE /R /D=` 原地无感升级，便携版自动解压覆盖程序文件并保留 `data/` 与 `portable.flag`',
+      '更新过程内置实时下载进度条、SHA-256 校验与自动重启状态提示，无需手动点击安装向导',
+      '按运行模式自动匹配更新资产（安装版拉取 `-setup.exe`，便携版拉取 `-portable.zip`）',
+    ],
+  },
+  {
+    version: '0.9.1',
+    date: '2026-12-19',
+    tag: '历史版本',
     highlights: [
       '修复点击 GitHub Releases 下载链接时无法识别真实文件名的问题（自动解析 rscd / response-content-disposition 参数及重定向前原始路径，告别 UUID 文件名）',
       '修复 NSIS 安装程序图标仍显示默认图标的问题，重制标准多尺寸 DIB+PNG icon.ico 并配置 installerIcon',

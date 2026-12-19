@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$')]
-    [string]$Version = "0.9.1",
+    [string]$Version = "0.9.2",
     [string]$TargetDir = "$env:LOCALAPPDATA\veloce-target\release"
 )
 

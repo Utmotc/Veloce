@@ -27,7 +27,8 @@ use veloce_core::{
     ExtractResult, FfmpegStatus, GlobalSnapshot, HandoffResolution, HashAlgorithm, HashVerifyResult,
     InstalledExtension, MirrorBenchmarkResult, PendingHandoffPayload, Preferences, ProbeResult,
     ProtocolAssociationStatus, ResolvedResource, SaveVaultAccountRequest, SpeedSchedule,
-    TaskRecord, TaskView, UpdateCheckResult, VaultAccountSummary, VaultSecret, VeloceEngine,
+    TaskRecord, TaskView, UpdateCheckResult, UpdateProgressEvent, VaultAccountSummary,
+    VaultSecret, VeloceEngine,
 };
 
 pub(crate) struct AppState {
@@ -316,14 +317,173 @@ async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResu
 
 #[tauri::command]
 async fn download_verified_update(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     check: UpdateCheckResult,
 ) -> Result<String, String> {
+    let app_c = app.clone();
     state
         .engine
-        .download_verified_update(&check)
+        .download_verified_update_with_progress(&check, move |ev| {
+            let _ = app_c.emit("veloce://update-progress", &ev);
+        })
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_update_and_restart(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    package_path: String,
+) -> Result<(), String> {
+    let updates_dir = state.engine.paths().data_dir.join("updates");
+    std::fs::create_dir_all(&updates_dir).map_err(|e| e.to_string())?;
+    let pkg = PathBuf::from(&package_path);
+    if !pkg.is_file() {
+        return Err("未找到已下载的更新包文件".to_string());
+    }
+    let canon_updates = std::fs::canonicalize(&updates_dir).map_err(|e| e.to_string())?;
+    let canon_pkg = std::fs::canonicalize(&pkg).map_err(|e| e.to_string())?;
+    if !canon_pkg.starts_with(&canon_updates) {
+        return Err("安全校验未通过：更新包必须位于应用更新目录内".to_string());
+    }
+
+    let _ = app.emit(
+        "veloce://update-progress",
+        &UpdateProgressEvent {
+            stage: "installing".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 100,
+        },
+    );
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let pid = std::process::id();
+        let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let app_dir = current_exe
+            .parent()
+            .ok_or_else(|| "无法获取当前程序目录".to_string())?
+            .to_path_buf();
+        let ext = canon_pkg
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if ext == "zip" {
+            let stage_dir = updates_dir.join("staged-portable");
+            let pkg_clone = canon_pkg.clone();
+            let stage_clone = stage_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                veloce_core::updater::stage_portable_update_zip(&pkg_clone, &stage_clone)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+
+            let script_path = updates_dir.join("apply-portable-update.ps1");
+            let script = r#"$ErrorActionPreference = 'SilentlyContinue'
+$targetPid = [int]$env:VELOCE_PID
+for ($i = 0; $i -lt 40; $i++) {
+    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 500
+}
+$stage = $env:VELOCE_STAGE_DIR
+$appDir = $env:VELOCE_APP_DIR
+if (Test-Path -LiteralPath $stage) {
+    Get-ChildItem -LiteralPath $stage -Force | ForEach-Object {
+        if ($_.Name -eq 'data' -or $_.Name -eq 'portable.flag') { return }
+        $dest = Join-Path $appDir $_.Name
+        if ($_.PSIsContainer) {
+            if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+            Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force
+        } else {
+            Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+        }
+    }
+    Remove-Item -LiteralPath $stage -Recurse -Force
+}
+if ($env:VELOCE_ZIP_PATH -and (Test-Path -LiteralPath $env:VELOCE_ZIP_PATH)) {
+    Remove-Item -LiteralPath $env:VELOCE_ZIP_PATH -Force
+}
+Start-Process -FilePath $env:VELOCE_EXE_PATH
+"#;
+            std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+            std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&script_path)
+                .env("VELOCE_PID", pid.to_string())
+                .env("VELOCE_STAGE_DIR", &stage_dir)
+                .env("VELOCE_APP_DIR", &app_dir)
+                .env("VELOCE_EXE_PATH", &current_exe)
+                .env("VELOCE_ZIP_PATH", &canon_pkg)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("无法启动便携更新程序: {e}"))?;
+        } else if ext == "exe" {
+            let script_path = updates_dir.join("apply-nsis-update.ps1");
+            let script = r#"$ErrorActionPreference = 'SilentlyContinue'
+$targetPid = [int]$env:VELOCE_PID
+for ($i = 0; $i -lt 40; $i++) {
+    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 500
+}
+$args = "/S /UPDATE /R /D=$($env:VELOCE_APP_DIR)"
+Start-Process -FilePath $env:VELOCE_INSTALLER -ArgumentList $args -Wait -WindowStyle Hidden
+if ($env:VELOCE_INSTALLER -and (Test-Path -LiteralPath $env:VELOCE_INSTALLER)) {
+    Remove-Item -LiteralPath $env:VELOCE_INSTALLER -Force
+}
+"#;
+            std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+            std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&script_path)
+                .env("VELOCE_PID", pid.to_string())
+                .env("VELOCE_INSTALLER", &canon_pkg)
+                .env("VELOCE_APP_DIR", &app_dir)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("无法启动静默更新程序: {e}"))?;
+        } else {
+            return Err(format!("不支持的更新包格式: .{ext}"));
+        }
+
+        let app_exit = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+            app_exit.state::<AppLifecycleState>().set_exiting(true);
+            app_exit.exit(0);
+        });
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, canon_pkg);
+        Err("当前仅支持 Windows 一键自动更新".to_string())
+    }
 }
 
 #[tauri::command]
@@ -1330,6 +1490,7 @@ pub fn run() {
             unregister_protocol_associations,
             check_for_updates,
             download_verified_update,
+            install_update_and_restart,
             take_pending_external_open,
             probe_url,
             preview_batch_names,
