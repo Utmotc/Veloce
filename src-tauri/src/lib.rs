@@ -920,8 +920,14 @@ async fn update_preferences(
         .engine
         .update_preferences(prefs)
         .map_err(|e| e.to_string())?;
-    if prev_auto_start != updated.auto_start_silent {
-        protocol::sync_auto_start_registry(updated.auto_start_silent)?;
+    // When enabled, reconcile on every save as well: a missing/corrupted Run entry
+    // (or a disabled Task Manager approval flag) is then repaired without requiring
+    // the user to toggle the switch off and on again.
+    if prev_auto_start != updated.auto_start_silent || updated.auto_start_silent {
+        if let Err(err) = protocol::sync_auto_start_registry(updated.auto_start_silent) {
+            error!(error = %err, "Failed to update Windows auto-start registry entry");
+            return Err(err);
+        }
     }
     let has_active = state
         .engine
@@ -1296,6 +1302,19 @@ pub fn run() {
             };
             let power_mgr = Arc::new(PowerManager::new());
             let bg_cancel = CancellationToken::new();
+
+            // Reconcile the Run entry on every launch so a Windows upgrade, an
+            // in-place auto-update, an install-path change, or a cleanup tool that
+            // removed the entry cannot leave the saved preference without a real
+            // startup registration.
+            let auto_start_silent = engine.preferences().auto_start_silent;
+            if let Err(err) = protocol::sync_auto_start_registry(auto_start_silent) {
+                error!(
+                    error = %err,
+                    auto_start_silent,
+                    "Failed to reconcile Windows auto-start registry entry"
+                );
+            }
 
             let initial_theme = engine.preferences().theme.clone();
             if let Err(err) = tray::setup_tray(app.handle(), &initial_theme) {

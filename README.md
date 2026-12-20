@@ -40,7 +40,7 @@
 - **📁 快捷目录标签与智能分类**
   可自定义多个快捷下载目录标签，在新建面板一键切换，并与按扩展名自动分类规则无缝协同；未完成任务删除移入回收站时仅清理临时分片，绝不误删同名已有文件。
 - **🎨 精致毛玻璃 UI 与后台静默驻留**
-  整窗浅色 / 深色 / 跟随系统毛玻璃材质，18px 统一圆角，可拖动自适应宽度的侧边栏（图标悬停动效由 Anime.js 驱动），支持**开机自动启动并静默到托盘**；托盘图标与任务栏图标随深浅主题实时同步。
+  整窗浅色 / 深色 / 跟随系统毛玻璃材质，18px 统一圆角，可拖动自适应宽度的侧边栏（图标悬停动效由 Anime.js 驱动），支持**开机自动启动并静默到托盘**（每次启动自动校验并修复自启注册表项，更新后路径变化也能自动校正）；托盘图标与任务栏图标随深浅主题实时同步。
 - **🌐 系统代理自动跟随**
   默认「自动跟随系统代理」会在每次请求、重试与更新检查时实时读取系统代理开关：打开代理软件自动走代理，关闭后立即回退本机网络直连，无需重启或手动切换模式；代理变化时自动重建连接池。
 - **🔄 一键静默自动更新**
@@ -70,14 +70,14 @@
 
 前往 [Veloce 官网](https://veloce.cc.cd) 直接下载最新 Windows x64 构建（服务器直链，国内直连、无需代理，与 GitHub Releases 同步更新）；也可以前往 [GitHub Releases](https://github.com/Utmotc/Veloce/releases/latest) 获取：
 
-- **安装版（推荐）**：`Veloce_0.10.0_x64-setup.exe`
-- **便携版**：`Veloce-0.10.0-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
+- **安装版（推荐）**：`Veloce_0.10.1_x64-setup.exe`
+- **便携版**：`Veloce-0.10.1-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
 - **浏览器扩展商店包**：`veloce-connect-edge-v0.9.1.zip`（Edge Add-ons） / `veloce-connect-firefox-v0.9.1.zip`（Firefox AMO，位于 [v0.9.1 Release](https://github.com/Utmotc/Veloce/releases/tag/v0.9.1)，扩展无改动时不重复打包）
 - **校验文件**：`SHA256SUMS.txt`
 
 > 💡 **校验文件完整性（PowerShell）**：
 > ```powershell
-> Get-FileHash .\Veloce_0.10.0_x64-setup.exe -Algorithm SHA256
+> Get-FileHash .\Veloce_0.10.1_x64-setup.exe -Algorithm SHA256
 > ```
 
 ---
@@ -127,7 +127,7 @@ cargo clippy --workspace --all-targets
 # 5. 构建 Release CLI、NSIS 安装包与便携版（仅在扩展有改动时执行 package-extensions.ps1）
 cargo build --release --bin veloce-cli
 npm run tauri:build
-powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.10.0
+powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.10.1
 python scripts/verify-release.py
 ```
 

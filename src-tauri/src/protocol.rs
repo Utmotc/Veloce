@@ -1,6 +1,8 @@
 use veloce_core::config::AppPaths;
 use veloce_core::db::Database;
 use veloce_core::ProtocolAssociationStatus;
+#[cfg(windows)]
+use std::path::Path;
 
 /// Extract a target passed via `--open <target>`, a `magnet:`/`veloce:` URI, or a `.torrent` path.
 pub fn extract_open_arg_from_env() -> Option<String> {
@@ -236,35 +238,217 @@ pub fn has_silent_arg_from_env() -> bool {
     })
 }
 
-/// Enable or disable Windows HKCU Run auto-start entry launching Veloce silently into the tray.
+/// Dedicated Run value used for Veloce's silent tray auto-start.
+///
+/// Tauri's stock NSIS uninstaller removes a Run value named after the product
+/// (`Veloce`). Using a dedicated value prevents install/update/uninstall logic
+/// from deleting our entry by accident; our NSIS hook cleans it on real uninstall.
 #[cfg(windows)]
-pub fn sync_auto_start_registry(enabled: bool) -> Result<(), String> {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
-    use winreg::RegKey;
+pub const AUTOSTART_VALUE_NAME: &str = "VeloceAutoStart";
+#[cfg(windows)]
+const LEGACY_AUTOSTART_VALUE_NAME: &str = "Veloce";
+#[cfg(windows)]
+const AUTOSTART_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const AUTOSTART_APPROVED_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let run_key = hkcu
-        .open_subkey_with_flags(
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            KEY_SET_VALUE,
-        )
-        .map_err(|e| format!("无法访问开机自启注册表项: {e}"))?;
+#[cfg(windows)]
+fn autostart_command(exe: &Path) -> String {
+    format!("\"{}\" --silent", exe.to_string_lossy())
+}
 
+#[cfg(windows)]
+fn delete_registry_value_if_exists(key: &winreg::RegKey, name: &str) -> Result<(), String> {
+    match key.delete_value(name) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("移除开机自启项失败: {err}")),
+    }
+}
+
+#[cfg(windows)]
+fn registry_value_belongs_to_veloce(key: &winreg::RegKey, name: &str) -> bool {
+    key.get_value::<String, _>(name)
+        .map(|value| value.to_ascii_lowercase().contains("veloce"))
+        .unwrap_or(false)
+}
+
+/// Apply the desired auto-start state to a Run key pair. Extracted from the Win32
+/// entry points so the write/remove/migration logic can be tested against a
+/// temporary HKCU test key without touching the user's real startup entries.
+#[cfg(windows)]
+fn sync_auto_start_entries(
+    run_key: &winreg::RegKey,
+    approved_key: Option<&winreg::RegKey>,
+    command: &str,
+    enabled: bool,
+) -> Result<(), String> {
     if enabled {
-        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
-        let cmd = format!("\"{}\" --silent", exe.to_string_lossy());
         run_key
-            .set_value("Veloce", &cmd)
+            .set_value(AUTOSTART_VALUE_NAME, &command)
             .map_err(|e| format!("写入开机自启项失败: {e}"))?;
-    } else if let Err(err) = run_key.delete_value("Veloce") {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("移除开机自启项失败: {err}"));
+        let stored: String = run_key
+            .get_value(AUTOSTART_VALUE_NAME)
+            .map_err(|e| format!("校验开机自启项失败: {e}"))?;
+        if stored != command {
+            return Err("写入开机自启项后校验失败，注册表内容与当前程序路径不一致".into());
+        }
+
+        // Migrate entries created by versions before 0.10.1 (which used "Veloce").
+        if registry_value_belongs_to_veloce(run_key, LEGACY_AUTOSTART_VALUE_NAME) {
+            delete_registry_value_if_exists(run_key, LEGACY_AUTOSTART_VALUE_NAME)?;
+        }
+        if let Some(approved) = approved_key {
+            // A value here with the disabled marker makes Windows skip the Run entry
+            // even though it exists. Clearing it restores the user's intent to launch.
+            delete_registry_value_if_exists(approved, AUTOSTART_VALUE_NAME)?;
+            delete_registry_value_if_exists(approved, LEGACY_AUTOSTART_VALUE_NAME)?;
+        }
+    } else {
+        delete_registry_value_if_exists(run_key, AUTOSTART_VALUE_NAME)?;
+        if registry_value_belongs_to_veloce(run_key, LEGACY_AUTOSTART_VALUE_NAME) {
+            delete_registry_value_if_exists(run_key, LEGACY_AUTOSTART_VALUE_NAME)?;
+        }
+        if let Some(approved) = approved_key {
+            delete_registry_value_if_exists(approved, AUTOSTART_VALUE_NAME)?;
+            delete_registry_value_if_exists(approved, LEGACY_AUTOSTART_VALUE_NAME)?;
         }
     }
     Ok(())
 }
 
+/// Enable or disable Windows HKCU Run auto-start entry launching Veloce silently into the tray.
+#[cfg(windows)]
+pub fn sync_auto_start_registry(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+    sync_auto_start_for_exe(&exe, enabled)
+}
+
+#[cfg(windows)]
+fn sync_auto_start_for_exe(exe: &Path, enabled: bool) -> Result<(), String> {
+    use std::io::ErrorKind;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let run_key = match hkcu.open_subkey_with_flags(
+        AUTOSTART_RUN_SUBKEY,
+        KEY_QUERY_VALUE | KEY_SET_VALUE,
+    ) {
+        Ok(key) => key,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let (key, _) = hkcu
+                .create_subkey(AUTOSTART_RUN_SUBKEY)
+                .map_err(|e| format!("创建开机自启注册表项失败: {e}"))?;
+            key
+        }
+        Err(err) => return Err(format!("无法访问开机自启注册表项: {err}")),
+    };
+    let approved_key = hkcu
+        .open_subkey_with_flags(
+            AUTOSTART_APPROVED_SUBKEY,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+        )
+        .ok();
+
+    sync_auto_start_entries(
+        &run_key,
+        approved_key.as_ref(),
+        &autostart_command(exe),
+        enabled,
+    )
+}
+
 #[cfg(not(windows))]
 pub fn sync_auto_start_registry(_enabled: bool) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[allow(clippy::expect_used)]
+mod autostart_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use winreg::enums::{HKEY_CURRENT_USER, REG_BINARY};
+    use winreg::{RegKey, RegValue};
+
+    fn disabled_marker() -> RegValue {
+        RegValue {
+            bytes: vec![3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            vtype: REG_BINARY,
+        }
+    }
+
+    #[test]
+    fn autostart_command_quotes_the_executable_and_requests_silent_tray_mode() {
+        let exe = Path::new(r"C:\Program Files\Veloce\veloce-desktop.exe");
+        assert_eq!(
+            autostart_command(exe),
+            "\"C:\\Program Files\\Veloce\\veloce-desktop.exe\" --silent"
+        );
+    }
+
+    #[test]
+    fn autostart_entry_is_written_migrated_and_removable() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root_path = format!(
+            r"Software\VeloceAutostartTests-{}-{}",
+            std::process::id(),
+            nanos
+        );
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (run_key, _) = hkcu
+            .create_subkey(format!(r"{root_path}\Run"))
+            .expect("create test run key");
+        let (approved_key, _) = hkcu
+            .create_subkey(format!(r"{root_path}\Approved"))
+            .expect("create test startup-approved key");
+
+        let command = "\"D:\\SoftWare\\Veloce\\veloce-desktop.exe\" --silent";
+        let legacy = "\"C:\\Old\\Veloce\\veloce-desktop.exe\" --silent";
+        run_key
+            .set_value(LEGACY_AUTOSTART_VALUE_NAME, &legacy)
+            .expect("seed legacy entry");
+        run_key
+            .set_value("UnrelatedStartupApp", &"\"C:\\Other\\app.exe\"")
+            .expect("seed unrelated entry");
+        approved_key
+            .set_raw_value(AUTOSTART_VALUE_NAME, &disabled_marker())
+            .expect("seed disabled marker");
+        approved_key
+            .set_raw_value(LEGACY_AUTOSTART_VALUE_NAME, &disabled_marker())
+            .expect("seed legacy disabled marker");
+
+        sync_auto_start_entries(&run_key, Some(&approved_key), command, true)
+            .expect("enable autostart");
+        assert_eq!(
+            run_key
+                .get_value::<String, _>(AUTOSTART_VALUE_NAME)
+                .expect("new value"),
+            command
+        );
+        assert!(run_key.get_value::<String, _>(LEGACY_AUTOSTART_VALUE_NAME).is_err());
+        assert_eq!(
+            run_key
+                .get_value::<String, _>("UnrelatedStartupApp")
+                .expect("unrelated entry must be preserved"),
+            "\"C:\\Other\\app.exe\""
+        );
+        assert!(approved_key.get_raw_value(AUTOSTART_VALUE_NAME).is_err());
+        assert!(approved_key.get_raw_value(LEGACY_AUTOSTART_VALUE_NAME).is_err());
+
+        sync_auto_start_entries(&run_key, Some(&approved_key), command, false)
+            .expect("disable autostart");
+        assert!(run_key.get_value::<String, _>(AUTOSTART_VALUE_NAME).is_err());
+        assert!(run_key.get_value::<String, _>("UnrelatedStartupApp").is_ok());
+        // Disabling again must be idempotent.
+        sync_auto_start_entries(&run_key, Some(&approved_key), command, false)
+            .expect("disable autostart again");
+
+        let _ = hkcu.delete_subkey_all(&root_path);
+    }
 }
