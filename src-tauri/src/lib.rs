@@ -249,9 +249,16 @@ fn read_clipboard_text() -> Option<String> {
 
 #[tauri::command]
 fn ignore_clipboard_url(state: State<'_, AppState>, url: String) {
+    let normalized = url.trim().to_string();
     if let Ok(mut slot) = state.ignored_clipboard_url.lock() {
-        *slot = Some(url.trim().to_string());
+        *slot = Some(normalized.clone());
     }
+    clipboard::consume_pending_clipboard(&state.pending_clipboard_url, &normalized);
+}
+
+#[tauri::command]
+fn consume_clipboard_url(state: State<'_, AppState>, url: String) {
+    clipboard::consume_pending_clipboard(&state.pending_clipboard_url, &url);
 }
 
 #[tauri::command]
@@ -794,7 +801,10 @@ fn preview_batch_names(
 
 #[tauri::command]
 fn create_task(state: State<'_, AppState>, req: CreateTaskRequest) -> Result<TaskRecord, String> {
-    state.engine.create_task(req).map_err(|e| e.to_string())
+    let requested_url = req.url.clone();
+    let task = state.engine.create_task(req).map_err(|e| e.to_string())?;
+    clipboard::consume_pending_clipboard(&state.pending_clipboard_url, &requested_url);
+    Ok(task)
 }
 
 #[tauri::command]
@@ -802,10 +812,15 @@ fn create_batch_tasks(
     state: State<'_, AppState>,
     req: BatchCreateRequest,
 ) -> Result<Vec<TaskRecord>, String> {
-    state
+    let requested_urls = req.urls.clone();
+    let tasks = state
         .engine
         .create_batch_tasks(req)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    for url in &requested_urls {
+        clipboard::consume_pending_clipboard(&state.pending_clipboard_url, url);
+    }
+    Ok(tasks)
 }
 
 #[tauri::command]
@@ -1520,6 +1535,7 @@ pub fn run() {
             detect_installed_browsers,
             read_clipboard_text,
             ignore_clipboard_url,
+            consume_clipboard_url,
             open_local_path,
             show_main_window,
             get_protocol_association_status,

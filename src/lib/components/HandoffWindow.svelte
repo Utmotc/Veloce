@@ -183,6 +183,7 @@
   async function submitClipboardDownload() {
     const targetUrl = urlInput.trim();
     if (!targetUrl || busy) return;
+    const displayedClipboardUrl = clipboardItem?.url ?? targetUrl;
     busy = true;
     errorMsg = '';
     try {
@@ -196,6 +197,9 @@
         ),
         startImmediately: true,
       });
+      // Starting a download counts as handling the clipboard prompt. Clear any
+      // matching pending item so opening the main window later never asks again.
+      void api.consumeClipboardUrl(displayedClipboardUrl);
       clipboardItem = null;
       await closeOrHideIfEmpty();
     } catch (err) {
@@ -258,7 +262,10 @@
         prefs = loadedPrefs;
         themePref = loadedPrefs.theme;
         if (handoffs.length > 0) pendingHandoffs = handoffs;
-        if (clip) clipboardItem = clip;
+        if (clip) {
+          clipboardItem = clip;
+          void api.consumeClipboardUrl(clip.url);
+        }
       } catch {
         // ignore initial load error
       }
@@ -270,7 +277,10 @@
       });
       unlistenClip = await api.listenClipboardDetected((payload) => {
         clipboardItem = payload;
-      });
+        // A reused hidden handoff window receives events without remounting; consume
+        // the backend pending item here so the main window cannot re-prompt with it.
+        void api.consumeClipboardUrl(payload.url);
+      }, 'handoff-dialog');
       unlistenPrefs = await api.listenPreferencesUpdated((next) => {
         prefs = next;
         themePref = next.theme;

@@ -48,7 +48,7 @@ export function createDefaultPreferences(): Preferences {
     verifyChunkSha256: true,
     theme: 'light',
     accentColor: 'zinc',
-    userAgent: 'Veloce/0.10.2',
+    userAgent: 'Veloce/0.10.3',
     closeBehavior: 'ask',
     lightweightMode: true,
     showTraySpeed: true,
@@ -128,7 +128,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        version: '0.10.2',
+        version: '0.10.3',
         portableMode: true,
         dataDir: './data',
         dbPath: './data/veloce.db',
@@ -176,11 +176,17 @@ export const api = {
   },
 
   async listenClipboardDetected(
-    cb: (payload: ClipboardDetectedPayload) => void
+    cb: (payload: ClipboardDetectedPayload) => void,
+    targetWindow?: string
   ): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
-    return listen<ClipboardDetectedPayload>('veloce://clipboard-detected', (ev) =>
-      cb(ev.payload)
+    return listen<ClipboardDetectedPayload>(
+      'veloce://clipboard-detected',
+      (ev) => cb(ev.payload),
+      // Clipboard events are window-targeted. Without an explicit target Tauri's
+      // JS listen() defaults to `Any`, which makes the main window receive events
+      // intended only for the standalone handoff panel (and vice versa).
+      targetWindow ? { target: targetWindow } : undefined
     );
   },
 
@@ -437,6 +443,11 @@ export const api = {
   async ignoreClipboardUrl(url: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke('ignore_clipboard_url', { url });
+  },
+
+  async consumeClipboardUrl(url: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('consume_clipboard_url', { url });
   },
 
   async openLocalPath(path: string): Promise<void> {

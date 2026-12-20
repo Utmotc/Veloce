@@ -1,6 +1,7 @@
 use crate::notify::send_clipboard_toast;
 use crate::AppState;
 use serde::Serialize;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
@@ -19,6 +20,51 @@ pub struct ClipboardDetectedPayload {
     pub url: String,
     pub filename_hint: String,
     pub auto_open: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardRoute {
+    /// A link copied while the user is already focused in Veloce: do not nag with a panel.
+    Suppress,
+    /// Auto-open the standalone download panel without raising the main window.
+    HandoffWindow,
+    /// Show the non-intrusive clipboard card inside the main window.
+    MainPrompt,
+    /// Main window is not created (silent tray mode): show a Windows toast.
+    Toast,
+}
+
+fn clipboard_route(auto_open: bool, main_exists: bool, main_focused: bool) -> ClipboardRoute {
+    if auto_open {
+        if main_focused {
+            ClipboardRoute::Suppress
+        } else {
+            ClipboardRoute::HandoffWindow
+        }
+    } else if main_exists {
+        ClipboardRoute::MainPrompt
+    } else {
+        ClipboardRoute::Toast
+    }
+}
+
+/// Clear the pending clipboard item only when it is the URL being acknowledged.
+/// Returns true when an item was removed.
+pub fn consume_pending_clipboard(pending: &Mutex<Option<ClipboardDetectedPayload>>, url: &str) -> bool {
+    let target = url.trim();
+    if target.is_empty() {
+        return false;
+    }
+    if let Ok(mut slot) = pending.lock() {
+        if slot
+            .as_ref()
+            .is_some_and(|item| item.url.trim() == target)
+        {
+            *slot = None;
+            return true;
+        }
+    }
+    false
 }
 
 pub fn spawn_clipboard_monitor(app: tauri::AppHandle, cancel: CancellationToken) {
@@ -80,23 +126,29 @@ pub fn spawn_clipboard_monitor(app: tauri::AppHandle, cancel: CancellationToken)
                         auto_open,
                     };
 
+                    let main_window = app.get_webview_window("main");
+                    let main_exists = main_window.is_some();
+                    let main_focused = main_window.as_ref().is_some_and(|w| {
+                        w.is_visible().unwrap_or(false)
+                            && !w.is_minimized().unwrap_or(false)
+                            && w.is_focused().unwrap_or(false)
+                    });
+                    let route = clipboard_route(auto_open, main_exists, main_focused);
+                    if route == ClipboardRoute::Suppress {
+                        // The user is already inside Veloce and said they will click
+                        // "新增下载" manually. Do not create a pending prompt either,
+                        // otherwise reopening the window would ask them again.
+                        continue;
+                    }
+
                     if let Some(state) = app.try_state::<AppState>() {
                         if let Ok(mut pending) = state.pending_clipboard_url.lock() {
                             *pending = Some(payload.clone());
                         }
                     }
 
-                    if auto_open {
-                        let main_focused = app
-                            .get_webview_window("main")
-                            .is_some_and(|w| {
-                                w.is_visible().unwrap_or(false)
-                                    && !w.is_minimized().unwrap_or(false)
-                                    && w.is_focused().unwrap_or(false)
-                            });
-                        if main_focused {
-                            let _ = app.emit_to("main", "veloce://clipboard-detected", &payload);
-                        } else {
+                    match route {
+                        ClipboardRoute::HandoffWindow => {
                             let app_c = app.clone();
                             let payload_c = payload.clone();
                             tauri::async_runtime::spawn(async move {
@@ -108,10 +160,11 @@ pub fn spawn_clipboard_monitor(app: tauri::AppHandle, cancel: CancellationToken)
                                 );
                             });
                         }
-                    } else if app.get_webview_window("main").is_some() {
-                        let _ = app.emit("veloce://clipboard-detected", &payload);
-                    } else {
-                        send_clipboard_toast(&filename_hint);
+                        ClipboardRoute::MainPrompt => {
+                            let _ = app.emit_to("main", "veloce://clipboard-detected", &payload);
+                        }
+                        ClipboardRoute::Toast => send_clipboard_toast(&filename_hint),
+                        ClipboardRoute::Suppress => {}
                     }
                 }
             }
@@ -223,4 +276,52 @@ pub fn read_clipboard_unicode_text() -> Option<String> {
 #[cfg(not(windows))]
 pub fn read_clipboard_unicode_text() -> Option<String> {
     None
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn payload(url: &str, auto_open: bool) -> ClipboardDetectedPayload {
+        ClipboardDetectedPayload {
+            url: url.to_string(),
+            filename_hint: "sample.zip".to_string(),
+            auto_open,
+        }
+    }
+
+    #[test]
+    fn clipboard_routing_never_auto_opens_inside_a_focused_main_window() {
+        assert_eq!(clipboard_route(true, true, true), ClipboardRoute::Suppress);
+        assert_eq!(clipboard_route(true, true, false), ClipboardRoute::HandoffWindow);
+        assert_eq!(clipboard_route(true, false, false), ClipboardRoute::HandoffWindow);
+        assert_eq!(clipboard_route(false, true, true), ClipboardRoute::MainPrompt);
+        assert_eq!(clipboard_route(false, false, false), ClipboardRoute::Toast);
+    }
+
+    #[test]
+    fn acknowledging_a_url_clears_only_the_matching_pending_item() {
+        let slot = Mutex::new(Some(payload("https://example.com/a.zip", true)));
+        assert!(!consume_pending_clipboard(&slot, "https://example.com/b.zip"));
+        assert!(slot.lock().expect("lock").is_some());
+        assert!(!consume_pending_clipboard(&slot, "   "));
+        assert!(consume_pending_clipboard(&slot, " https://example.com/a.zip "));
+        assert!(slot.lock().expect("lock").is_none());
+        assert!(!consume_pending_clipboard(&slot, "https://example.com/a.zip"));
+    }
+
+    #[test]
+    fn extract_downloadable_url_handles_links_and_plain_text() {
+        assert_eq!(
+            extract_downloadable_url("https://example.com/files/sample.zip").as_deref(),
+            Some("https://example.com/files/sample.zip")
+        );
+        assert_eq!(
+            extract_downloadable_url("下载这个 https://example.com/releases/download/v1/app.exe 吧").as_deref(),
+            Some("https://example.com/releases/download/v1/app.exe")
+        );
+        assert!(extract_downloadable_url("https://example.com/article").is_none());
+        assert!(extract_downloadable_url("just some text").is_none());
+    }
 }

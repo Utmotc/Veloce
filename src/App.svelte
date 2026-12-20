@@ -171,8 +171,10 @@
         };
         if (pendingClip) {
           if (pendingClip.autoOpen ?? loadedPrefs.clipboardAutoOpen) {
-            modalInitialUrl = pendingClip.url;
-            showNewModal = true;
+            // Auto-open is handled by the standalone download panel when Veloce is in
+            // the background. The main window itself must never pop the New Task modal
+            // from a clipboard link — the user opens it manually when needed.
+            void api.consumeClipboardUrl(pendingClip.url);
           } else {
             clipboardPrompt = pendingClip;
           }
@@ -207,14 +209,16 @@
         if (payload.active) shutdownArmed = false;
       });
       unlistenClipboard = await api.listenClipboardDetected((payload) => {
-        if (payload.autoOpen ?? prefs.clipboardAutoOpen) {
-          clipboardPrompt = null;
-          modalInitialUrl = payload.url;
-          showNewModal = true;
-        } else {
+        if (!(payload.autoOpen ?? prefs.clipboardAutoOpen)) {
           clipboardPrompt = payload;
+          return;
         }
-      });
+        // Any auto-open delivery belongs to the standalone handoff panel. If a late
+        // event still reaches the main WebView, acknowledge and drop it instead of
+        // opening the New Task modal inside the software.
+        clipboardPrompt = null;
+        void api.consumeClipboardUrl(payload.url);
+      }, 'main');
       unlistenHandoff = await api.listenExtensionHandoff((payload) => {
         if (isTauriRuntime()) return;
         if (!pendingHandoffs.some((p) => p.handoffId === payload.handoffId)) {
@@ -415,9 +419,21 @@
   }
 
   function openNewTaskWithUrl(url: string | null) {
+    if (url) void api.consumeClipboardUrl(url);
     modalInitialUrl = url;
     clipboardPrompt = null;
     showNewModal = true;
+  }
+
+  function dismissClipboardPrompt(rememberIgnore = false) {
+    const current = clipboardPrompt;
+    clipboardPrompt = null;
+    if (!current) return;
+    if (rememberIgnore) {
+      void api.ignoreClipboardUrl(current.url);
+    } else {
+      void api.consumeClipboardUrl(current.url);
+    }
   }
 
   function openSettingsTab(tab: SettingsTab = 'general') {
@@ -835,7 +851,7 @@
         <Button
           variant="ghost"
           size="icon-xs"
-          onclick={() => (clipboardPrompt = null)}
+          onclick={() => dismissClipboardPrompt(false)}
           class="w-6 h-6"
           ariaLabel="关闭提示"
         >
@@ -849,7 +865,7 @@
         <Button
           variant="ghost"
           size="xs"
-          onclick={() => (clipboardPrompt = null)}
+          onclick={() => dismissClipboardPrompt(true)}
         >
           忽略
         </Button>

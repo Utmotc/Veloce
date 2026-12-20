@@ -231,7 +231,7 @@
               title="查看更新与版本日志"
               class="relative inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] tracking-[0.02em] leading-none whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
-              <span>v {appInfo?.version ?? '0.10.2'}</span>
+              <span>v {appInfo?.version ?? '0.10.3'}</span>
               {#if hasUpdate}
                 <span class="w-1.5 h-1.5 rounded-full bg-[var(--danger)]" aria-hidden="true"></span>
               {/if}
