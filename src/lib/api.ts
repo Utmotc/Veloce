@@ -48,7 +48,7 @@ export function createDefaultPreferences(): Preferences {
     verifyChunkSha256: true,
     theme: 'light',
     accentColor: 'zinc',
-    userAgent: 'Veloce/0.10.1',
+    userAgent: 'Veloce/0.10.2',
     closeBehavior: 'ask',
     lightweightMode: true,
     showTraySpeed: true,
@@ -128,7 +128,7 @@ export const api = {
   async getAppInfo(): Promise<AppInfo> {
     if (!isTauriRuntime()) {
       return {
-        version: '0.10.1',
+        version: '0.10.2',
         portableMode: true,
         dataDir: './data',
         dbPath: './data/veloce.db',
@@ -689,8 +689,8 @@ export const api = {
     return listen<UpdateProgressEvent>('veloce://update-progress', (ev) => cb(ev.payload));
   },
 
-  async installUpdateAndRestart(packagePath: string): Promise<void> {
-    await invoke('install_update_and_restart', { packagePath });
+  async installUpdateAndRestart(packagePath: string, targetVersion?: string | null): Promise<void> {
+    await invoke('install_update_and_restart', { packagePath, targetVersion: targetVersion ?? null });
   },
 
   async takePendingExternalOpen(): Promise<string | null> {

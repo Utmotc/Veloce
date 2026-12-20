@@ -44,7 +44,7 @@
 - **🌐 系统代理自动跟随**
   默认「自动跟随系统代理」会在每次请求、重试与更新检查时实时读取系统代理开关：打开代理软件自动走代理，关闭后立即回退本机网络直连，无需重启或手动切换模式；代理变化时自动重建连接池。
 - **🔄 一键静默自动更新**
-  默认从随 Release 发布的静态清单 `latest.json` 检查更新，内置 GitHub 镜像节点并发加速并自动回退直链，**不调用 `api.github.com`、不受 60 次/小时 API 限流影响**，国内直连也可用；自动按安装版 / 便携版匹配对应资产、实时显示下载进度并校验 SHA-256，校验通过后直接静默覆盖并自动重启（无需手动运行安装向导）。
+  默认从随 Release 发布的静态清单 `latest.json` 检查更新，内置 GitHub 镜像节点并发加速并自动回退直链，**不调用 `api.github.com`、不受 60 次/小时 API 限流影响**，国内直连也可用；自动按安装版 / 便携版匹配对应资产、实时显示下载进度并校验 SHA-256，校验通过后直接静默覆盖并自动重启（无需手动运行安装向导）。安装脚本只等待安装器本身、核对安装后的版本号并确保新版本被启动；若安装失败会记录日志并重新打开现有版本，不再静默退出。
 - **🔐 凭据保险箱 & 自动化生态**
   支持 AES-256-GCM 加密凭据保险箱与无痕隔离登录窗口捕获 Cookie；内置本地 REST API、MCP 服务（HTTP / stdio）、Webhook HMAC 回调与下载完成脚本钩子。
 
@@ -70,14 +70,14 @@
 
 前往 [Veloce 官网](https://veloce.cc.cd) 直接下载最新 Windows x64 构建（服务器直链，国内直连、无需代理，与 GitHub Releases 同步更新）；也可以前往 [GitHub Releases](https://github.com/Utmotc/Veloce/releases/latest) 获取：
 
-- **安装版（推荐）**：`Veloce_0.10.1_x64-setup.exe`
-- **便携版**：`Veloce-0.10.1-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
+- **安装版（推荐）**：`Veloce_0.10.2_x64-setup.exe`
+- **便携版**：`Veloce-0.10.2-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
 - **浏览器扩展商店包**：`veloce-connect-edge-v0.9.1.zip`（Edge Add-ons） / `veloce-connect-firefox-v0.9.1.zip`（Firefox AMO，位于 [v0.9.1 Release](https://github.com/Utmotc/Veloce/releases/tag/v0.9.1)，扩展无改动时不重复打包）
 - **校验文件**：`SHA256SUMS.txt`
 
 > 💡 **校验文件完整性（PowerShell）**：
 > ```powershell
-> Get-FileHash .\Veloce_0.10.1_x64-setup.exe -Algorithm SHA256
+> Get-FileHash .\Veloce_0.10.2_x64-setup.exe -Algorithm SHA256
 > ```
 
 ---
@@ -127,7 +127,7 @@ cargo clippy --workspace --all-targets
 # 5. 构建 Release CLI、NSIS 安装包与便携版（仅在扩展有改动时执行 package-extensions.ps1）
 cargo build --release --bin veloce-cli
 npm run tauri:build
-powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.10.1
+powershell -ExecutionPolicy Bypass -File scripts/package-release.ps1 -Version 0.10.2
 python scripts/verify-release.py
 ```
 

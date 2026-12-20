@@ -336,6 +336,7 @@ async fn install_update_and_restart(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     package_path: String,
+    target_version: Option<String>,
 ) -> Result<(), String> {
     let updates_dir = state.engine.paths().data_dir.join("updates");
     std::fs::create_dir_all(&updates_dir).map_err(|e| e.to_string())?;
@@ -348,6 +349,18 @@ async fn install_update_and_restart(
     if !canon_pkg.starts_with(&canon_updates) {
         return Err("安全校验未通过：更新包必须位于应用更新目录内".to_string());
     }
+    let target_version = target_version
+        .map(|v| v.trim().trim_start_matches(['v', 'V']).to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            canon_pkg
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("Veloce-"))
+                .and_then(|s| s.strip_suffix("-update"))
+                .map(|v| v.trim_start_matches(['v', 'V']).to_string())
+                .filter(|v| !v.is_empty())
+        });
 
     let _ = app.emit(
         "veloce://update-progress",
@@ -388,32 +401,7 @@ async fn install_update_and_restart(
             .map_err(|e| e.to_string())?;
 
             let script_path = updates_dir.join("apply-portable-update.ps1");
-            let script = r#"$ErrorActionPreference = 'SilentlyContinue'
-$targetPid = [int]$env:VELOCE_PID
-for ($i = 0; $i -lt 40; $i++) {
-    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 500
-}
-$stage = $env:VELOCE_STAGE_DIR
-$appDir = $env:VELOCE_APP_DIR
-if (Test-Path -LiteralPath $stage) {
-    Get-ChildItem -LiteralPath $stage -Force | ForEach-Object {
-        if ($_.Name -eq 'data' -or $_.Name -eq 'portable.flag') { return }
-        $dest = Join-Path $appDir $_.Name
-        if ($_.PSIsContainer) {
-            if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
-            Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force
-        } else {
-            Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
-        }
-    }
-    Remove-Item -LiteralPath $stage -Recurse -Force
-}
-if ($env:VELOCE_ZIP_PATH -and (Test-Path -LiteralPath $env:VELOCE_ZIP_PATH)) {
-    Remove-Item -LiteralPath $env:VELOCE_ZIP_PATH -Force
-}
-Start-Process -FilePath $env:VELOCE_EXE_PATH
-"#;
+            let script = include_str!("../scripts/apply-portable-update.ps1");
             std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
             std::process::Command::new("powershell.exe")
                 .args([
@@ -431,23 +419,13 @@ Start-Process -FilePath $env:VELOCE_EXE_PATH
                 .env("VELOCE_APP_DIR", &app_dir)
                 .env("VELOCE_EXE_PATH", &current_exe)
                 .env("VELOCE_ZIP_PATH", &canon_pkg)
+                .env("VELOCE_TARGET_VERSION", target_version.as_deref().unwrap_or(""))
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("无法启动便携更新程序: {e}"))?;
         } else if ext == "exe" {
             let script_path = updates_dir.join("apply-nsis-update.ps1");
-            let script = r#"$ErrorActionPreference = 'SilentlyContinue'
-$targetPid = [int]$env:VELOCE_PID
-for ($i = 0; $i -lt 40; $i++) {
-    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 500
-}
-$args = "/S /UPDATE /R /D=$($env:VELOCE_APP_DIR)"
-Start-Process -FilePath $env:VELOCE_INSTALLER -ArgumentList $args -Wait -WindowStyle Hidden
-if ($env:VELOCE_INSTALLER -and (Test-Path -LiteralPath $env:VELOCE_INSTALLER)) {
-    Remove-Item -LiteralPath $env:VELOCE_INSTALLER -Force
-}
-"#;
+            let script = include_str!("../scripts/apply-nsis-update.ps1");
             std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
             std::process::Command::new("powershell.exe")
                 .args([
@@ -463,6 +441,8 @@ if ($env:VELOCE_INSTALLER -and (Test-Path -LiteralPath $env:VELOCE_INSTALLER)) {
                 .env("VELOCE_PID", pid.to_string())
                 .env("VELOCE_INSTALLER", &canon_pkg)
                 .env("VELOCE_APP_DIR", &app_dir)
+                .env("VELOCE_EXE_PATH", &current_exe)
+                .env("VELOCE_TARGET_VERSION", target_version.as_deref().unwrap_or(""))
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("无法启动静默更新程序: {e}"))?;
