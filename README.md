@@ -21,7 +21,7 @@
   </a>
 </p>
 
-[下载最新版](https://github.com/Utmotc/Veloce/releases/latest) · [功能特性](#-核心特性) · [界面预览](#-界面预览) · [浏览器扩展安装](#-浏览器扩展安装) · [本地构建](#-从源码构建)
+[官网下载](https://veloce.cc.cd) · [下载最新版](https://github.com/Utmotc/Veloce/releases/latest) · [功能特性](#-核心特性) · [界面预览](#-界面预览) · [浏览器扩展安装](#-浏览器扩展安装) · [本地构建](#-从源码构建)
 
 </div>
 
@@ -68,7 +68,7 @@
 
 ## 📦 下载与安装
 
-前往 [GitHub Releases](https://github.com/Utmotc/Veloce/releases/latest) 获取最新 Windows x64 构建：
+前往 [Veloce 官网](https://veloce.cc.cd) 直接下载最新 Windows x64 构建（服务器直链，国内直连、无需代理，与 GitHub Releases 同步更新）；也可以前往 [GitHub Releases](https://github.com/Utmotc/Veloce/releases/latest) 获取：
 
 - **安装版（推荐）**：`Veloce_0.10.0_x64-setup.exe`
 - **便携版**：`Veloce-0.10.0-win64-portable.zip`（内含 `portable.flag`，配置、SQLite 数据库与凭据保险箱均保存在程序目录旁）
