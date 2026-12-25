@@ -62,6 +62,7 @@ export function categorizeResource(url, mimeType = '') {
 
 const OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const OPAQUE_HEX_RE = /^[0-9a-f]{24,}$/i;
+const OPAQUE_DIGITS_RE = /^\d+$/;
 
 function sanitizeHintBasename(raw) {
   if (!raw || typeof raw !== 'string') return '';
@@ -73,8 +74,10 @@ function sanitizeHintBasename(raw) {
 
 export function isOpaqueSegment(name) {
   const s = (name || '').trim();
-  if (!s || s === 'download') return true;
-  if (!s.includes('.') && (OPAQUE_UUID_RE.test(s) || OPAQUE_HEX_RE.test(s))) return true;
+  if (!s || s.toLowerCase() === 'download') return true;
+  if (!s.includes('.') && (OPAQUE_DIGITS_RE.test(s) || OPAQUE_UUID_RE.test(s) || OPAQUE_HEX_RE.test(s))) {
+    return true;
+  }
   return false;
 }
 

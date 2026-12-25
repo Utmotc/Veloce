@@ -2,6 +2,7 @@ import {
   categorizeResource,
   extractFilenameFromUrl,
   extractRootDomain,
+  isOpaqueSegment,
   matchGlob,
   resolveDownloadFilenameHint,
 } from './utils.js';
@@ -20,11 +21,14 @@ const DEFAULT_CONFIG = {
 const PORT_SPAN = 10;
 const MAX_TAB_RESOURCES = 150;
 const ALT_CLICK_WINDOW_MS = 1800;
+const RETURNED_BYPASS_TTL_MS = 120 * 1000;
 
 let cachedPort = null;
 let cachedConfig = null;
 let lastAltClickAt = 0;
 const tabResources = new Map(); // tabId -> Map<url, resource>
+const inFlightBypassUrls = new Map(); // url -> expiresAtMs
+const returnedDownloadIds = new Set(); // download item IDs started by resumeBrowserDownload
 
 async function loadConfig() {
   if (cachedConfig) return cachedConfig;
@@ -63,6 +67,54 @@ async function clearDomainCooldown(domain) {
   const cooldowns = await loadCooldowns();
   delete cooldowns[domain];
   await chrome.storage.local.set({ cooldowns });
+}
+
+function pruneBypassMap(raw) {
+  const now = Date.now();
+  const pruned = {};
+  for (const [u, until] of Object.entries(raw || {})) {
+    if (until > now) pruned[u] = until;
+  }
+  return pruned;
+}
+
+function hasInFlightBypass(urls) {
+  const now = Date.now();
+  for (const [u, until] of inFlightBypassUrls.entries()) {
+    if (until <= now) inFlightBypassUrls.delete(u);
+  }
+  for (const u of urls) {
+    if (u && inFlightBypassUrls.has(u) && inFlightBypassUrls.get(u) > now) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function markBypassUrls(urls, ttlMs = RETURNED_BYPASS_TTL_MS) {
+  const expiresAt = Date.now() + ttlMs;
+  const stored = await chrome.storage.local.get('bypassUrls');
+  const next = pruneBypassMap(stored.bypassUrls);
+  for (const u of urls) {
+    if (u && typeof u === 'string') {
+      inFlightBypassUrls.set(u, expiresAt);
+      next[u] = expiresAt;
+    }
+  }
+  await chrome.storage.local.set({ bypassUrls: next });
+}
+
+async function isBypassedUrl(urls) {
+  if (hasInFlightBypass(urls)) return true;
+  const stored = await chrome.storage.local.get('bypassUrls');
+  const active = pruneBypassMap(stored.bypassUrls);
+  if (Object.keys(active).length !== Object.keys(stored.bypassUrls || {}).length) {
+    await chrome.storage.local.set({ bypassUrls: active });
+  }
+  for (const u of urls) {
+    if (u && active[u]) return true;
+  }
+  return false;
 }
 
 const EXT_HEADERS = { 'X-Veloce-Extension': '1' };
@@ -123,10 +175,14 @@ async function resumeBrowserDownload(url, filename) {
   const opts = { url };
   if (filename) {
     const base = filename.split(/[\\/]/).pop();
-    if (base) opts.filename = base;
+    if (base && !isOpaqueSegment(base)) opts.filename = base;
   }
   try {
-    await chrome.downloads.download(opts);
+    const downloadId = await chrome.downloads.download(opts);
+    if (typeof downloadId === 'number') {
+      returnedDownloadIds.add(downloadId);
+      setTimeout(() => returnedDownloadIds.delete(downloadId), RETURNED_BYPASS_TTL_MS);
+    }
   } catch (err) {
     console.warn('[Veloce Connect] Failed to return download to browser:', err);
   }
@@ -225,11 +281,15 @@ async function sendHandoffToVeloce(port, cfg, payload) {
 chrome.downloads.onCreated.addListener(async (item) => {
   // Never intercept our own returned downloads
   if (item.byExtensionId === chrome.runtime.id) return;
+  if (returnedDownloadIds.has(item.id)) return;
 
   const targetUrl = item.finalUrl || item.url;
   if (!targetUrl || (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://'))) {
     return;
   }
+
+  const candidateUrls = [targetUrl, item.url].filter(Boolean);
+  if (hasInFlightBypass(candidateUrls)) return;
 
   // Fast-path pause BEFORE any async work so small/fast downloads cannot race ahead of takeover
   const resumeNative = () => {
@@ -239,6 +299,11 @@ chrome.downloads.onCreated.addListener(async (item) => {
   if (!cachedConfig || (cachedConfig.enabled && cachedConfig.interceptDownloads)) {
     pausedForCheck = true;
     chrome.downloads.pause(item.id).catch(() => {});
+  }
+
+  if (await isBypassedUrl(candidateUrls)) {
+    if (pausedForCheck) resumeNative();
+    return;
   }
 
   let cfg = await loadConfig();
@@ -263,10 +328,20 @@ chrome.downloads.onCreated.addListener(async (item) => {
       return '';
     }
   })();
+  const downloadHost = (() => {
+    try {
+      return new URL(targetUrl).hostname;
+    } catch {
+      return '';
+    }
+  })();
 
-  // Check 5-minute root-domain cooldown (only set when user explicitly returned download to browser)
+  // Check 5-minute cooldown (set when user explicitly returned download to browser)
   const cooldowns = await loadCooldowns();
-  if (rootDomain && cooldowns[rootDomain] && cooldowns[rootDomain] > Date.now()) {
+  const isCoolingDown =
+    (rootDomain && cooldowns[rootDomain] && cooldowns[rootDomain] > Date.now()) ||
+    (downloadHost && cooldowns[downloadHost] && cooldowns[downloadHost] > Date.now());
+  if (isCoolingDown) {
     if (pausedForCheck) resumeNative();
     return;
   }
@@ -324,16 +399,26 @@ chrome.downloads.onCreated.addListener(async (item) => {
     if (result && result.action === 'returned_to_browser') {
       if (typeof result.cooldownSeconds === 'number' && result.cooldownSeconds > 0) {
         await setDomainCooldown(rootDomain, result.cooldownSeconds);
+        // If download redirected to a different CDN/storage host (e.g. itch.io -> r2.cloudflarestorage.com),
+        // also cool down that specific host so the browser download won't be re-intercepted.
+        if (downloadHost && extractRootDomain(targetUrl) !== rootDomain) {
+          await setDomainCooldown(downloadHost, result.cooldownSeconds);
+        }
       }
+      await markBypassUrls(candidateUrls);
       await resumeBrowserDownload(targetUrl, filenameHint);
     } else if (result && result.action === 'cancelled') {
       if (typeof result.cooldownSeconds === 'number' && result.cooldownSeconds > 0) {
         await setDomainCooldown(rootDomain, result.cooldownSeconds);
+        if (downloadHost && extractRootDomain(targetUrl) !== rootDomain) {
+          await setDomainCooldown(downloadHost, result.cooldownSeconds);
+        }
       }
       // Explicitly cancelled: do NOT call resumeBrowserDownload
     }
   } catch (err) {
     console.warn('[Veloce Connect] Handoff failed, returning to browser:', err);
+    await markBypassUrls(candidateUrls);
     await resumeBrowserDownload(targetUrl, filenameHint);
   }
 });

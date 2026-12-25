@@ -637,13 +637,61 @@ async fn extension_handoff_handler(
         headers.insert("User-Agent".to_string(), ua.to_string());
     }
 
-    let normalized_hint = req
+    let mut normalized_hint = req
         .filename_hint
         .as_deref()
         .map(str::trim)
         .filter(|s| !is_opaque_filename(s))
         .map(ToString::to_string)
         .or_else(|| filename_from_url(&req.url).filter(|s| !is_opaque_filename(s)));
+
+    let mut resolved_file_size = req.file_size.filter(|&sz| sz > 0);
+    let mut resolved_mime_type = req
+        .mime_type
+        .as_deref()
+        .map(|s| s.split(';').next().unwrap_or(s).trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    // For URLs whose path/query only carry an opaque ID (e.g. itch.io R2 `/game/830896/19069465`),
+    // run a quick Range 0-0 probe with the forwarded headers before displaying the handoff panel
+    // so Content-Disposition filename, size, and MIME type are populated immediately.
+    if need_confirm
+        && (normalized_hint.is_none()
+            || resolved_file_size.is_none()
+            || resolved_mime_type.is_none())
+    {
+        let probe_headers = if headers.is_empty() {
+            None
+        } else {
+            Some(&headers)
+        };
+        if let Ok(Ok(probe)) = tokio::time::timeout(
+            Duration::from_millis(2500),
+            state
+                .engine
+                .probe_url(&req.url, probe_headers, req.referer.as_deref()),
+        )
+        .await
+        {
+            if normalized_hint.is_none() && !probe.filename.trim().is_empty() {
+                if !is_opaque_filename(&probe.filename) || probe.filename.contains('.') {
+                    normalized_hint = Some(probe.filename);
+                }
+            }
+            if resolved_file_size.is_none() {
+                resolved_file_size = probe.total_bytes.filter(|&sz| sz > 0);
+            }
+            if resolved_mime_type.is_none() {
+                resolved_mime_type = probe
+                    .content_type
+                    .as_deref()
+                    .map(|s| s.split(';').next().unwrap_or(s).trim())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+            }
+        }
+    }
 
     if !need_confirm {
         let create_req = CreateTaskRequest {
@@ -692,8 +740,8 @@ async fn extension_handoff_handler(
         filename_hint: normalized_hint.clone(),
         referer: req.referer.clone(),
         page_url: req.page_url.clone(),
-        file_size: req.file_size,
-        mime_type: req.mime_type.clone(),
+        file_size: resolved_file_size,
+        mime_type: resolved_mime_type,
         suggested_dir,
         default_connections: prefs.default_connections,
     };

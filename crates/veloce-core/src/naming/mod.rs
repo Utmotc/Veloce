@@ -259,7 +259,7 @@ pub fn filename_from_url(raw_url: &str) -> Option<String> {
     sanitize_filename(&decoded)
 }
 
-/// Detect empty, placeholder `"download"`, or bare UUID/long-hex names without an extension.
+/// Detect empty, placeholder `"download"`, or bare numeric/UUID/long-hex IDs without an extension.
 pub fn is_opaque_filename(name: &str) -> bool {
     let s = name.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("download") {
@@ -268,13 +268,14 @@ pub fn is_opaque_filename(name: &str) -> bool {
     if s.contains('.') {
         return false;
     }
+    let is_digits = s.bytes().all(|b| b.is_ascii_digit());
     let is_uuid = s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_hexdigit(),
         });
     let is_long_hex = s.len() >= 24 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    is_uuid || is_long_hex
+    is_digits || is_uuid || is_long_hex
 }
 
 /// Five-level safe filename resolution chain:

@@ -334,18 +334,33 @@
       <!-- Body -->
       <div class="flex-1 overflow-y-auto veloce-scroll p-5 space-y-3.5 min-h-0">
         <div class="rounded-[14px] p-3 bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11.5px] space-y-1.5">
-          <div class="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
-            <span class="flex items-center gap-1.5 min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[var(--text-secondary)]">
+            <span class="flex items-center gap-1.5 min-w-0 max-w-full">
               <span class="shrink-0">来源站点：</span>
-              <Badge variant="default" size="xs">{sourceDomain || '直链下载'}</Badge>
+              <Badge
+                variant="default"
+                size="xs"
+                class="min-w-0 max-w-full shrink overflow-hidden"
+                title={sourceDomain || '直链下载'}
+              >
+                <span class="truncate">{sourceDomain || '直链下载'}</span>
+              </Badge>
             </span>
             {#if activeHandoff}
-              <span class="tabular-nums flex items-center gap-1 shrink-0">
-                <Badge variant="secondary" size="xs">
+              <span class="tabular-nums flex items-center gap-1 min-w-0 max-w-full shrink-0">
+                <Badge variant="secondary" size="xs" class="shrink-0">
                   {activeHandoff.fileSize ? formatBytes(activeHandoff.fileSize) : '未知大小'}
                 </Badge>
                 {#if activeHandoff.mimeType}
-                  <Badge variant="soft" size="xs">{activeHandoff.mimeType}</Badge>
+                  {@const cleanMime = activeHandoff.mimeType.split(';')[0].trim()}
+                  <Badge
+                    variant="soft"
+                    size="xs"
+                    class="min-w-0 max-w-[180px] shrink overflow-hidden"
+                    title={cleanMime}
+                  >
+                    <span class="truncate">{cleanMime}</span>
+                  </Badge>
                 {/if}
               </span>
             {/if}

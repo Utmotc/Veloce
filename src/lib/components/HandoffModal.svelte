@@ -109,15 +109,32 @@
 
   <div class="p-5 space-y-4">
     <div class="rounded-[18px] p-3.5 bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] text-[11.5px] space-y-1.5">
-      <div class="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
-        <span class="flex items-center gap-1.5">
-          <span>来源站点：</span>
-          <Badge variant="default" size="xs">{sourceDomain || '未知'}</Badge>
+      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-[var(--text-secondary)]">
+        <span class="flex items-center gap-1.5 min-w-0 max-w-full">
+          <span class="shrink-0">来源站点：</span>
+          <Badge
+            variant="default"
+            size="xs"
+            class="min-w-0 max-w-full shrink overflow-hidden"
+            title={sourceDomain || '未知'}
+          >
+            <span class="truncate">{sourceDomain || '未知'}</span>
+          </Badge>
         </span>
-        <span class="tabular-nums flex items-center gap-1">
-          <Badge variant="secondary" size="xs">{handoff.fileSize ? formatBytes(handoff.fileSize) : '未知大小'}</Badge>
+        <span class="tabular-nums flex items-center gap-1 min-w-0 max-w-full shrink-0">
+          <Badge variant="secondary" size="xs" class="shrink-0">
+            {handoff.fileSize ? formatBytes(handoff.fileSize) : '未知大小'}
+          </Badge>
           {#if handoff.mimeType}
-            <Badge variant="soft" size="xs">{handoff.mimeType}</Badge>
+            {@const cleanMime = handoff.mimeType.split(';')[0].trim()}
+            <Badge
+              variant="soft"
+              size="xs"
+              class="min-w-0 max-w-[180px] shrink overflow-hidden"
+              title={cleanMime}
+            >
+              <span class="truncate">{cleanMime}</span>
+            </Badge>
           {/if}
         </span>
       </div>
